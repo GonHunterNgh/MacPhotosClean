@@ -1,0 +1,11 @@
+{
+  "model_display_name": "ArcFace MobileFaceNet (512-D)",
+  "architecture": "MobileFaceNet (InsightFace w600k_mbf)",
+  "input_name": "face_image",
+  "output_name": "embedding",
+  "input_edge": 112,
+  "embedding_dimension": 512,
+  "precision": "float16",
+  "minimum_macos": "15.0",
+  "compiled_size_bytes": 6922251
+}

@@ -330,6 +330,7 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
         var bytesAfter: Int64 = 0
         var replacedOriginalIDs: [String] = []
         var newAssetIDs: [String] = []
+        var pendingReplacements: [PendingReplacement] = []
         var completed = 0
 
         for assetID in assetIDs {
@@ -342,7 +343,7 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
                     completed: completed,
                     total: total,
                     currentAssetID: assetID,
-                    phase: "Đang xử lý \(completed + 1)/\(total)..."
+                    phase: "Đang nén \(completed + 1)/\(total)..."
                 )
             )
 
@@ -358,19 +359,15 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
                 continue
             }
 
-            let outcome = await compressAndReplaceSingleAsset(
+            let outcome = await compressAndCreateReplacement(
                 asset,
                 preset: preset,
                 minSavingsRatio: minSavingsRatio
             )
 
             switch outcome {
-            case .replaced(let originalBytes, let compressedBytes, let newAssetID):
-                compressedCount += 1
-                bytesBefore += originalBytes
-                bytesAfter += compressedBytes
-                replacedOriginalIDs.append(assetID)
-                newAssetIDs.append(newAssetID)
+            case .created(let replacement):
+                pendingReplacements.append(replacement)
             case .skippedMinimalSavings:
                 skippedMinimalSavings += 1
             case .failed:
@@ -384,6 +381,36 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
             }
 
             completed += 1
+        }
+
+        // Step 2 (Batched): Move all successfully replaced heavy originals into Apple Photos
+        // Recently Deleted (30 days) in ONE single PhotoKit change request (1 confirmation dialog).
+        if !pendingReplacements.isEmpty {
+            progress(
+                CompressionBatchProgress(
+                    completed: completed,
+                    total: total,
+                    currentAssetID: "",
+                    phase: "Đang chuyển \(pendingReplacements.count) bản gốc vào Đã xóa gần đây..."
+                )
+            )
+
+            let originalsToDelete = pendingReplacements.map(\.originalAsset)
+            do {
+                try await PHPhotoLibrary.shared().performChanges {
+                    PHAssetChangeRequest.deleteAssets(originalsToDelete as NSArray)
+                }
+                for item in pendingReplacements {
+                    compressedCount += 1
+                    bytesBefore += item.originalBytes
+                    bytesAfter += item.compressedBytes
+                    replacedOriginalIDs.append(item.originalID)
+                    newAssetIDs.append(item.newAssetID)
+                }
+            } catch {
+                // User declined deletion prompt or PhotoKit failed — originals remain untouched (zero data loss).
+                failedCount += pendingReplacements.count
+            }
         }
 
         progress(
@@ -407,27 +434,288 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
         )
     }
 
-    private enum SingleAssetOutcome {
-        case replaced(originalBytes: Int64, compressedBytes: Int64, newAssetID: String)
-        case skippedMinimalSavings
-        case failed
-        case cancelled
+    // MARK: - Live Photo -> Static HEIC Conversion
+
+    public func convertLivePhotosToStaticHEIC(
+        assetIDs: [String],
+        preset: CompressionPreset,
+        minSavingsRatio: Double,
+        progress: @escaping @Sendable (CompressionBatchProgress) -> Void
+    ) async -> CompressionBatchResult {
+        let total = assetIDs.count
+        guard total > 0 else {
+            return CompressionBatchResult(
+                compressedCount: 0,
+                skippedLivePhotos: 0,
+                skippedMinimalSavings: 0,
+                failedCount: 0,
+                bytesBefore: 0,
+                bytesAfter: 0,
+                replacedOriginalIDs: [],
+                newAssetIDs: []
+            )
+        }
+
+        let fetchResult = PHAsset.fetchAssets(withLocalIdentifiers: assetIDs, options: nil)
+        var assetMap: [String: PHAsset] = [:]
+        assetMap.reserveCapacity(fetchResult.count)
+        fetchResult.enumerateObjects { asset, _, _ in
+            assetMap[asset.localIdentifier] = asset
+        }
+
+        var compressedCount = 0
+        var skippedMinimalSavings = 0
+        var failedCount = 0
+        var bytesBefore: Int64 = 0
+        var bytesAfter: Int64 = 0
+        var replacedOriginalIDs: [String] = []
+        var newAssetIDs: [String] = []
+        var pendingReplacements: [PendingReplacement] = []
+        var completed = 0
+
+        for assetID in assetIDs {
+            if Task.isCancelled {
+                break
+            }
+
+            progress(
+                CompressionBatchProgress(
+                    completed: completed,
+                    total: total,
+                    currentAssetID: assetID,
+                    phase: "Đang chuyển Live Photo \(completed + 1)/\(total)..."
+                )
+            )
+
+            guard let asset = assetMap[assetID] else {
+                failedCount += 1
+                completed += 1
+                continue
+            }
+
+            // Only convert Live Photo assets; skip non-Live assets untouched.
+            guard asset.mediaType == .image, asset.mediaSubtypes.contains(.photoLive) else {
+                completed += 1
+                continue
+            }
+
+            let outcome = await convertSingleLivePhotoToStatic(
+                asset,
+                preset: preset,
+                minSavingsRatio: minSavingsRatio
+            )
+
+            switch outcome {
+            case .created(let replacement):
+                pendingReplacements.append(replacement)
+            case .skippedMinimalSavings:
+                skippedMinimalSavings += 1
+            case .failed:
+                failedCount += 1
+            case .cancelled:
+                break
+            }
+
+            if Task.isCancelled {
+                break
+            }
+
+            completed += 1
+        }
+
+        // Step 2 (Batched): Move all converted original Live Photos into Recently Deleted (30 days)
+        // in ONE single PhotoKit change request.
+        if !pendingReplacements.isEmpty {
+            progress(
+                CompressionBatchProgress(
+                    completed: completed,
+                    total: total,
+                    currentAssetID: "",
+                    phase: "Đang chuyển \(pendingReplacements.count) Live Photo gốc vào Đã xóa gần đây..."
+                )
+            )
+
+            let originalsToDelete = pendingReplacements.map(\.originalAsset)
+            do {
+                try await PHPhotoLibrary.shared().performChanges {
+                    PHAssetChangeRequest.deleteAssets(originalsToDelete as NSArray)
+                }
+                for item in pendingReplacements {
+                    compressedCount += 1
+                    bytesBefore += item.originalBytes
+                    bytesAfter += item.compressedBytes
+                    replacedOriginalIDs.append(item.originalID)
+                    newAssetIDs.append(item.newAssetID)
+                }
+            } catch {
+                failedCount += pendingReplacements.count
+            }
+        }
+
+        progress(
+            CompressionBatchProgress(
+                completed: completed,
+                total: total,
+                currentAssetID: "",
+                phase: Task.isCancelled ? "Đã dừng chuyển đổi" : "Hoàn tất chuyển \(compressedCount)/\(total) Live Photo"
+            )
+        )
+
+        return CompressionBatchResult(
+            compressedCount: compressedCount,
+            skippedLivePhotos: 0,
+            skippedMinimalSavings: skippedMinimalSavings,
+            failedCount: failedCount,
+            bytesBefore: bytesBefore,
+            bytesAfter: bytesAfter,
+            replacedOriginalIDs: replacedOriginalIDs,
+            newAssetIDs: newAssetIDs
+        )
     }
 
-    private func compressAndReplaceSingleAsset(
+    private func convertSingleLivePhotoToStatic(
         _ originalAsset: PHAsset,
         preset: CompressionPreset,
         minSavingsRatio: Double
     ) async -> SingleAssetOutcome {
         if Task.isCancelled { return .cancelled }
 
-        let isVideo: Bool
-        let originalBytes: Int64
         let tempURL: URL
+        let stillDataBytes: Int64
+        switch await encodeAssetToTempFile(originalAsset, preset: preset) {
+        case .encoded(_, let origStillBytes, let url):
+            stillDataBytes = origStillBytes
+            tempURL = url
+        case .failed:
+            return .failed
+        case .cancelled:
+            return .cancelled
+        }
 
+        defer {
+            try? FileManager.default.removeItem(at: tempURL)
+        }
+
+        if Task.isCancelled {
+            return .cancelled
+        }
+
+        // Total Live Photo original size = still photo + paired .mov clip
+        let totalOriginalBytes = Self.livePhotoTotalOriginalBytes(
+            for: originalAsset,
+            fallbackStillBytes: stillDataBytes
+        )
+
+        guard let compressedBytes = Self.fileSize(at: tempURL), compressedBytes > 0 else {
+            return .failed
+        }
+
+        guard Self.shouldAcceptCompressedOutput(
+            originalBytes: totalOriginalBytes,
+            compressedBytes: compressedBytes,
+            minSavingsRatio: minSavingsRatio
+        ) else {
+            return .skippedMinimalSavings
+        }
+
+        let containingAlbums = Self.mutableUserAlbums(containing: originalAsset)
+        let originalCreationDate = originalAsset.creationDate
+        let originalLocation = originalAsset.location
+        let originalIsFavorite = originalAsset.isFavorite
+
+        let createdAssetIDLock = OSAllocatedUnfairLock<String?>(initialState: nil)
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                let creationRequest = PHAssetCreationRequest.forAsset()
+                let options = PHAssetResourceCreationOptions()
+                options.shouldMoveFile = false
+                creationRequest.addResource(with: .photo, fileURL: tempURL, options: options)
+                creationRequest.creationDate = originalCreationDate
+                creationRequest.location = originalLocation
+                creationRequest.isFavorite = originalIsFavorite
+
+                if let placeholder = creationRequest.placeholderForCreatedAsset {
+                    createdAssetIDLock.withLock { $0 = placeholder.localIdentifier }
+                    for album in containingAlbums {
+                        PHAssetCollectionChangeRequest(for: album)?.addAssets([placeholder] as NSArray)
+                    }
+                }
+            }
+        } catch {
+            return .failed
+        }
+
+        guard let newAssetID = createdAssetIDLock.withLock({ $0 }), !newAssetID.isEmpty else {
+            return .failed
+        }
+
+        return .created(
+            PendingReplacement(
+                originalAsset: originalAsset,
+                originalID: originalAsset.localIdentifier,
+                newAssetID: newAssetID,
+                originalBytes: totalOriginalBytes,
+                compressedBytes: compressedBytes
+            )
+        )
+    }
+
+    private static func livePhotoTotalOriginalBytes(
+        for asset: PHAsset,
+        fallbackStillBytes: Int64
+    ) -> Int64 {
+        let resources = PHAssetResource.assetResources(for: asset)
+
+        func resourceSize(_ resource: PHAssetResource?) -> Int64 {
+            guard let resource else { return 0 }
+            if let size = resource.value(forKey: "fileSize") as? Int64, size > 0 {
+                return size
+            }
+            if let number = resource.value(forKey: "fileSize") as? NSNumber, number.int64Value > 0 {
+                return number.int64Value
+            }
+            return 0
+        }
+
+        let stillResource = resources.first(where: { $0.type == .fullSizePhoto })
+            ?? resources.first(where: { $0.type == .photo })
+        let pairedVideoResource = resources.first(where: { $0.type == .fullSizePairedVideo })
+            ?? resources.first(where: { $0.type == .pairedVideo })
+
+        let stillBytes = max(resourceSize(stillResource), fallbackStillBytes)
+        let pairedVideoBytes = resourceSize(pairedVideoResource)
+        return stillBytes + pairedVideoBytes
+    }
+
+    private struct PendingReplacement {
+        let originalAsset: PHAsset
+        let originalID: String
+        let newAssetID: String
+        let originalBytes: Int64
+        let compressedBytes: Int64
+    }
+
+    private enum SingleAssetOutcome {
+        case created(PendingReplacement)
+        case skippedMinimalSavings
+        case failed
+        case cancelled
+    }
+
+    private enum EncodedTempOutcome {
+        case encoded(isVideo: Bool, originalBytes: Int64, tempURL: URL)
+        case failed
+        case cancelled
+    }
+
+    /// Encodes the source asset into a temporary compressed file and immediately releases
+    /// large in-memory `imageData` / `AVAsset` buffers before PhotoKit `performChanges` runs.
+    private func encodeAssetToTempFile(
+        _ originalAsset: PHAsset,
+        preset: CompressionPreset
+    ) async -> EncodedTempOutcome {
         switch originalAsset.mediaType {
         case .image:
-            isVideo = false
             guard let imageData = await requestOriginalImageData(for: originalAsset),
                   !imageData.isEmpty
             else {
@@ -435,21 +723,21 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
             }
             if Task.isCancelled { return .cancelled }
 
-            originalBytes = Int64(imageData.count)
-            tempURL = Self.makeTempURL(ext: "heic")
+            let originalBytes = Int64(imageData.count)
+            let tempURL = Self.makeTempURL(ext: "heic")
             do {
                 try await Self.encodePhotoToHEIC(
                     imageData: imageData,
                     preset: preset,
                     destinationURL: tempURL
                 )
+                return .encoded(isVideo: false, originalBytes: originalBytes, tempURL: tempURL)
             } catch {
                 try? FileManager.default.removeItem(at: tempURL)
                 return Task.isCancelled ? .cancelled : .failed
             }
 
         case .video:
-            isVideo = true
             guard let avAssetBox = await requestAVAsset(for: originalAsset) else {
                 return Task.isCancelled ? .cancelled : .failed
             }
@@ -459,10 +747,10 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
             let exactOriginal = Self.exactFileSize(for: originalAsset)
                 ?? (avAsset as? AVURLAsset).flatMap { Self.fileSize(at: $0.url) }
                 ?? Self.fallbackVideoFileSize(for: originalAsset)
-            originalBytes = exactOriginal
 
             do {
-                tempURL = try await Self.exportVideoToTempFile(avAsset: avAsset, preset: preset)
+                let tempURL = try await Self.exportVideoToTempFile(avAsset: avAsset, preset: preset)
+                return .encoded(isVideo: true, originalBytes: exactOriginal, tempURL: tempURL)
             } catch is CancellationError {
                 return .cancelled
             } catch CompressionError.cancelled {
@@ -473,6 +761,29 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
 
         default:
             return .failed
+        }
+    }
+
+    private func compressAndCreateReplacement(
+        _ originalAsset: PHAsset,
+        preset: CompressionPreset,
+        minSavingsRatio: Double
+    ) async -> SingleAssetOutcome {
+        if Task.isCancelled { return .cancelled }
+
+        let isVideo: Bool
+        let originalBytes: Int64
+        let tempURL: URL
+
+        switch await encodeAssetToTempFile(originalAsset, preset: preset) {
+        case .encoded(let videoFlag, let origBytes, let url):
+            isVideo = videoFlag
+            originalBytes = origBytes
+            tempURL = url
+        case .failed:
+            return .failed
+        case .cancelled:
+            return .cancelled
         }
 
         defer {
@@ -531,20 +842,14 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
             return .failed
         }
 
-        // Step 2 (ONLY if Step 1 succeeded): Move heavy original to Apple Photos Recently Deleted (30 days).
-        do {
-            try await PHPhotoLibrary.shared().performChanges {
-                PHAssetChangeRequest.deleteAssets([originalAsset] as NSArray)
-            }
-        } catch {
-            // Original was not deleted (e.g., user declined deletion prompt); report failure without data loss.
-            return .failed
-        }
-
-        return .replaced(
-            originalBytes: originalBytes,
-            compressedBytes: compressedBytes,
-            newAssetID: newAssetID
+        return .created(
+            PendingReplacement(
+                originalAsset: originalAsset,
+                originalID: originalAsset.localIdentifier,
+                newAssetID: newAssetID,
+                originalBytes: originalBytes,
+                compressedBytes: compressedBytes
+            )
         )
     }
 

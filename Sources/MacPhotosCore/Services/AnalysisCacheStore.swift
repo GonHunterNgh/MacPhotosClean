@@ -9,6 +9,8 @@ public actor AnalysisCacheStore: AnalysisCaching {
     public let databaseURL: URL
     private nonisolated(unsafe) var db: OpaquePointer?
     private var didAttemptOpen = false
+    private var cachedAllFeaturePrints: [String: Data]?
+    private var cachedAllFaceCrops: [String: [FaceCropRecord]]?
 
     public init() {
         let newURL = Self.defaultDatabaseURL()
@@ -99,14 +101,18 @@ public actor AnalysisCacheStore: AnalysisCaching {
             score_breakdown_json BLOB,
             categories_json BLOB,
             face_crops_json BLOB,
+            ocr_text TEXT,
+            raw_labels_json BLOB,
             updated_at REAL NOT NULL
         );
         """
         executeSQL(createTableSQL, on: openedDB)
 
-        // Safe v3 -> v4 column migrations (duplicate column error is benignly ignored)
+        // Safe v3 -> v4 -> v8 column migrations (duplicate column error is benignly ignored)
         executeSQL("ALTER TABLE photo_analysis_cache ADD COLUMN categories_json BLOB;", on: openedDB)
         executeSQL("ALTER TABLE photo_analysis_cache ADD COLUMN face_crops_json BLOB;", on: openedDB)
+        executeSQL("ALTER TABLE photo_analysis_cache ADD COLUMN ocr_text TEXT;", on: openedDB)
+        executeSQL("ALTER TABLE photo_analysis_cache ADD COLUMN raw_labels_json BLOB;", on: openedDB)
 
         let createPersonNamesSQL = """
         CREATE TABLE IF NOT EXISTS person_names (
@@ -152,7 +158,7 @@ public actor AnalysisCacheStore: AnalysisCaching {
             SELECT asset_id, cache_version, modification_timestamp, stage1_done, stage2_done,
                    feature_print, aesthetic_score, is_utility, laplacian_variance, mean_luma,
                    luma_std_dev, quality_score, face_quality_score, has_faces, score_breakdown_json,
-                   categories_json, face_crops_json
+                   categories_json, face_crops_json, ocr_text, raw_labels_json
             FROM photo_analysis_cache
             WHERE asset_id IN (\(placeholders));
             """
@@ -197,6 +203,11 @@ public actor AnalysisCacheStore: AnalysisCaching {
                     .flatMap { try? decoder.decode([PhotoCategory].self, from: $0) } ?? []
                 let faceCrops: [FaceCropRecord] = Self.readBlob(stmt, column: 16)
                     .flatMap { try? decoder.decode([FaceCropRecord].self, from: $0) } ?? []
+                let ocrText: String? = sqlite3_column_type(stmt, 17) == SQLITE_NULL
+                    ? nil
+                    : sqlite3_column_text(stmt, 17).map { String(cString: $0) }
+                let rawLabels: [String] = Self.readBlob(stmt, column: 18)
+                    .flatMap { try? decoder.decode([String].self, from: $0) } ?? []
 
                 results[assetID] = CachedPhotoAnalysis(
                     assetID: assetID,
@@ -215,7 +226,9 @@ public actor AnalysisCacheStore: AnalysisCaching {
                     hasFaces: hasFaces,
                     scoreBreakdown: breakdown,
                     categories: categories,
-                    faceCrops: faceCrops
+                    faceCrops: faceCrops,
+                    ocrText: ocrText,
+                    rawLabels: rawLabels
                 )
             }
         }
@@ -231,8 +244,8 @@ public actor AnalysisCacheStore: AnalysisCaching {
             asset_id, cache_version, modification_timestamp, stage1_done, stage2_done,
             feature_print, aesthetic_score, is_utility, laplacian_variance, mean_luma,
             luma_std_dev, quality_score, face_quality_score, has_faces, score_breakdown_json,
-            categories_json, face_crops_json, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            categories_json, face_crops_json, ocr_text, raw_labels_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(asset_id) DO UPDATE SET
             cache_version = excluded.cache_version,
             modification_timestamp = excluded.modification_timestamp,
@@ -249,12 +262,32 @@ public actor AnalysisCacheStore: AnalysisCaching {
             has_faces = excluded.has_faces,
             score_breakdown_json = excluded.score_breakdown_json,
             categories_json = CASE
-                WHEN excluded.modification_timestamp IS NOT photo_analysis_cache.modification_timestamp THEN excluded.categories_json
+                WHEN excluded.modification_timestamp IS NOT photo_analysis_cache.modification_timestamp
+                    OR excluded.cache_version != photo_analysis_cache.cache_version
+                    OR excluded.stage2_done = 0
+                THEN excluded.categories_json
                 ELSE COALESCE(excluded.categories_json, photo_analysis_cache.categories_json)
             END,
             face_crops_json = CASE
-                WHEN excluded.modification_timestamp IS NOT photo_analysis_cache.modification_timestamp THEN excluded.face_crops_json
+                WHEN excluded.modification_timestamp IS NOT photo_analysis_cache.modification_timestamp
+                    OR excluded.cache_version != photo_analysis_cache.cache_version
+                    OR excluded.stage2_done = 0
+                THEN excluded.face_crops_json
                 ELSE COALESCE(excluded.face_crops_json, photo_analysis_cache.face_crops_json)
+            END,
+            ocr_text = CASE
+                WHEN excluded.modification_timestamp IS NOT photo_analysis_cache.modification_timestamp
+                    OR excluded.cache_version != photo_analysis_cache.cache_version
+                    OR excluded.stage2_done = 0
+                THEN excluded.ocr_text
+                ELSE COALESCE(excluded.ocr_text, photo_analysis_cache.ocr_text)
+            END,
+            raw_labels_json = CASE
+                WHEN excluded.modification_timestamp IS NOT photo_analysis_cache.modification_timestamp
+                    OR excluded.cache_version != photo_analysis_cache.cache_version
+                    OR excluded.stage2_done = 0
+                THEN excluded.raw_labels_json
+                ELSE COALESCE(excluded.raw_labels_json, photo_analysis_cache.raw_labels_json)
             END,
             updated_at = excluded.updated_at;
         """
@@ -323,7 +356,16 @@ public actor AnalysisCacheStore: AnalysisCaching {
             let faceCropsData = entry.faceCrops.isEmpty ? nil : (try? encoder.encode(entry.faceCrops))
             Self.bindOptionalBlob(stmt, index: 17, data: faceCropsData)
 
-            sqlite3_bind_double(stmt, 18, now)
+            if let ocr = entry.ocrText, !ocr.isEmpty {
+                sqlite3_bind_text(stmt, 18, ocr, -1, sqliteTransient)
+            } else {
+                sqlite3_bind_null(stmt, 18)
+            }
+
+            let rawLabelsData = entry.rawLabels.isEmpty ? nil : (try? encoder.encode(entry.rawLabels))
+            Self.bindOptionalBlob(stmt, index: 19, data: rawLabelsData)
+
+            sqlite3_bind_double(stmt, 20, now)
 
             if sqlite3_step(stmt) != SQLITE_DONE {
                 return
@@ -332,6 +374,7 @@ public actor AnalysisCacheStore: AnalysisCaching {
 
         if executeSQL("COMMIT;", on: db) {
             committed = true
+            invalidateInMemoryCaches()
         }
     }
 
@@ -370,14 +413,21 @@ public actor AnalysisCacheStore: AnalysisCaching {
 
         if executeSQL("COMMIT;", on: db) {
             committed = true
+            invalidateInMemoryCaches()
         }
     }
 
     public func clearAll() async {
+        invalidateInMemoryCaches()
         guard let db = ensureOpen() else { return }
         executeSQL("DELETE FROM photo_analysis_cache;", on: db)
         executeSQL("PRAGMA wal_checkpoint(TRUNCATE);", on: db)
         executeSQL("VACUUM;", on: db)
+    }
+
+    private func invalidateInMemoryCaches() {
+        cachedAllFeaturePrints = nil
+        cachedAllFaceCrops = nil
     }
 
     public func stats() async -> CacheStats {
@@ -403,6 +453,9 @@ public actor AnalysisCacheStore: AnalysisCaching {
     }
 
     public func loadAllFeaturePrints() async -> [String: Data] {
+        if let cached = cachedAllFeaturePrints {
+            return cached
+        }
         guard let db = ensureOpen() else { return [:] }
 
         let sql = "SELECT asset_id, feature_print FROM photo_analysis_cache WHERE feature_print IS NOT NULL;"
@@ -420,10 +473,14 @@ public actor AnalysisCacheStore: AnalysisCaching {
             }
             result[String(cString: idCString)] = data
         }
+        cachedAllFeaturePrints = result
         return result
     }
 
     public func loadAllFaceCrops() async -> [String: [FaceCropRecord]] {
+        if let cached = cachedAllFaceCrops {
+            return cached
+        }
         guard let db = ensureOpen() else { return [:] }
 
         let sql = "SELECT asset_id, face_crops_json FROM photo_analysis_cache WHERE face_crops_json IS NOT NULL;"
@@ -444,6 +501,7 @@ public actor AnalysisCacheStore: AnalysisCaching {
             }
             result[String(cString: idCString)] = crops
         }
+        cachedAllFaceCrops = result
         return result
     }
 

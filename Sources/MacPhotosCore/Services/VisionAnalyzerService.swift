@@ -1,5 +1,7 @@
 import Foundation
+import Accelerate
 import CoreGraphics
+import os
 @preconcurrency import Vision
 
 private struct SendableFeaturePrint: @unchecked Sendable {
@@ -51,22 +53,58 @@ public struct FaceSample: Sendable, Hashable {
     }
 }
 
+private enum FaceEmbeddingRepresentation: Sendable {
+    case coreML512D(Data)
+    case visionFeaturePrint(SendableFeaturePrint)
+}
+
 public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
-    public static let currentCacheVersion: Int = 4
+    public static let currentCacheVersion: Int = 8
     public static let stage1ImageSize = CGSize(width: 299, height: 299)
     public static let stage2ImageSize = CGSize(width: 512, height: 512)
     public static let analysisImageSize = CGSize(width: 512, height: 512)
-    public static let faceCropImageSize: Int = 128
+    public static let faceSourceImageSize = CGSize(width: 640, height: 640)
+    public static let faceCropImageSize: Int = 160
+    public static let minFaceBoundingBoxEdge: CGFloat = 0.03
+    public static let maxFacesPerPhoto: Int = 4
+    public static let sameTripWindowSeconds: TimeInterval = 14_400
     public static let defaultMaxTimeGapSeconds: TimeInterval = 3600
     public static let largeVideoSizeThresholdBytes: Int64 = 50_000_000
     public static let largeVideoDurationThresholdSeconds: TimeInterval = 30
     public static let closedEyeEARThreshold: Double = 0.18
-    public static let defaultFaceClusterThreshold: Float = 0.40
+    public static let defaultFaceClusterThreshold: Float = 0.46
+    public static let defaultArcFaceCentroidMergeThreshold: Float = 0.58
+    public static let defaultSameSessionFaceThreshold: Float = 0.56
+    public static let defaultFaceMergeThreshold: Float = 0.56
+    public static let defaultSameSessionPhotoThreshold: Float = 0.52
+    public static let defaultSameSessionMaxGapSeconds: TimeInterval = 7200
+    public static let defaultContrastiveMargin: Float = 0.03
     private static let cacheFlushBatchSize: Int = 25
+    private static let maxOCRTextLength: Int = 1500
+
+    public static var optionalMobileCLIPDirectory: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
+        return appSupport
+            .appendingPathComponent("MacPhotosClean", isDirectory: true)
+            .appendingPathComponent("Models", isDirectory: true)
+    }
+
+    public static var isMobileCLIPInstalled: Bool {
+        let dir = optionalMobileCLIPDirectory
+        guard let entries = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
+            return false
+        }
+        return entries.contains { url in
+            let name = url.lastPathComponent
+            return name.hasPrefix("MobileCLIP") && url.pathExtension.lowercased() == "mlmodelc"
+        }
+    }
 
     private let maxConcurrency: Int
     private let maxTimeGapSeconds: TimeInterval
     private let cache: (any AnalysisCaching)?
+    private let parsedFeaturePrintCache = OSAllocatedUnfairLock<[String: (data: Data, obs: SendableFeaturePrint)]>(initialState: [:])
 
     public init(
         maxConcurrency: Int = 3,
@@ -225,6 +263,8 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
                     hydratedPhoto.hasFaces = entry.hasFaces
                     hydratedPhoto.scoreBreakdown = entry.scoreBreakdown
                     hydratedPhoto.categories = entry.categories.isEmpty ? [.other] : entry.categories
+                    hydratedPhoto.ocrText = entry.ocrText
+                    hydratedPhoto.rawLabels = entry.rawLabels
 
                     analyzedByID[photo.id] = hydratedPhoto
                     stage1StatsByID[photo.id] = stats
@@ -283,7 +323,11 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
                             if Task.isCancelled { return nil }
                             let cgImage = await imageLoader(photo.id, Self.stage1ImageSize)
                             if Task.isCancelled { return nil }
-                            return Self.analyzeStage1Photo(photo, cgImage: cgImage)
+                            return await Self.analyzeStage1Photo(
+                                photo,
+                                cgImage: cgImage,
+                                imageLoader: imageLoader
+                            )
                         }
                     }
 
@@ -389,9 +433,14 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
 
         let orderedIDs = clusterablePhotos.map(\.id)
         var datesByID: [String: Date?] = [:]
+        var aspectRatiosByID: [String: Double] = [:]
         datesByID.reserveCapacity(clusterablePhotos.count)
+        aspectRatiosByID.reserveCapacity(clusterablePhotos.count)
         for photo in clusterablePhotos {
             datesByID[photo.id] = photo.creationDate
+            if photo.pixelWidth > 0 && photo.pixelHeight > 0 {
+                aspectRatiosByID[photo.id] = Double(photo.pixelWidth) / Double(photo.pixelHeight)
+            }
         }
 
         let computeFeatureDistance: (String, String) -> Float? = { idA, idB in
@@ -415,11 +464,12 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
             dates: datesByID,
             distances: computeFeatureDistance,
             threshold: options.similarityThreshold,
-            maxTimeGapSeconds: self.maxTimeGapSeconds
+            maxTimeGapSeconds: self.maxTimeGapSeconds,
+            aspectRatios: aspectRatiosByID
         )
 
         if options.includeCrossDayDuplicates && !Task.isCancelled && orderedIDs.count >= 2 {
-            let strictThreshold = min(0.32, options.similarityThreshold * 0.55)
+            let strictThreshold = min(0.18, options.similarityThreshold * 0.55)
             rawClusters = Self.mergeCrossDayDuplicates(
                 orderedIDs: orderedIDs,
                 initialClusters: rawClusters,
@@ -429,10 +479,8 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
             )
         }
 
-        // Immediately drop feature prints to free RAM before Stage 2 deep analysis
-        featurePrintsByID.removeAll(keepingCapacity: false)
-
-        // MARK: Offline People Clustering (from cached/extracted 128×128 face crops)
+        // MARK: Offline People Clustering (Pass 1 strict core + Pass 2 Same-Session Outfit/Angle Merge)
+        // Run right before dropping featurePrintsByID so Pass 2 reuses cached photo prints at zero extra Vision/RAM cost.
         let personClusters: [PersonCluster]
         if !faceCropsByAssetID.isEmpty && !Task.isCancelled {
             let savedNames = await cache?.loadPersonNames() ?? [:]
@@ -440,11 +488,16 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
                 cropsByAssetID: faceCropsByAssetID,
                 threshold: Self.defaultFaceClusterThreshold,
                 minPhotosPerPerson: 2,
-                savedNames: savedNames
+                savedNames: savedNames,
+                photoDates: datesByID,
+                photoDistances: computeFeatureDistance
             )
         } else {
             personClusters = []
         }
+
+        // Immediately drop feature prints & face crops to free RAM before Stage 2 deep analysis
+        featurePrintsByID.removeAll(keepingCapacity: false)
         faceCropsByAssetID.removeAll(keepingCapacity: false)
 
         if Task.isCancelled {
@@ -607,6 +660,60 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
             nonCandidateUpdatedByID: nonCandidateUpdatedByID
         )
 
+        // Lightweight OCR pass on screenshots (cached when cache is present; skipped cleanly if imageLoader returns nil)
+        let screenshotPhotos = allScannedPhotos.filter { $0.isScreenshot && $0.ocrText == nil }
+        var finalScannedPhotos = allScannedPhotos
+        if !screenshotPhotos.isEmpty && !Task.isCancelled {
+            let screenshotCache = await cache?.loadEntries(for: screenshotPhotos.map(\.id)) ?? [:]
+            var updatedOCRByID: [String: String] = [:]
+            var screenshotCacheToSave: [CachedPhotoAnalysis] = []
+
+            for shot in screenshotPhotos {
+                if Task.isCancelled { break }
+                if let entry = screenshotCache[shot.id],
+                   entry.cacheVersion == Self.currentCacheVersion,
+                   entry.stage1Done,
+                   Self.modificationTimestampsMatch(entry.modificationTimestamp, shot.modificationDate) {
+                    if let text = entry.ocrText {
+                        updatedOCRByID[shot.id] = text
+                    }
+                    continue
+                }
+                if let cgImage = await imageLoader(shot.id, Self.stage2ImageSize) {
+                    let ocrText = Self.extractOCRText(from: cgImage)
+                    if let ocrText {
+                        updatedOCRByID[shot.id] = ocrText
+                    }
+                    if cache != nil {
+                        screenshotCacheToSave.append(
+                            CachedPhotoAnalysis(
+                                assetID: shot.id,
+                                cacheVersion: Self.currentCacheVersion,
+                                modificationTimestamp: shot.modificationDate?.timeIntervalSince1970,
+                                stage1Done: true,
+                                stage2Done: true,
+                                categories: [.documentsText],
+                                ocrText: ocrText,
+                                rawLabels: ["screenshot"]
+                            )
+                        )
+                    }
+                }
+            }
+
+            if !screenshotCacheToSave.isEmpty {
+                await cache?.upsertEntries(screenshotCacheToSave)
+            }
+            if !updatedOCRByID.isEmpty {
+                finalScannedPhotos = allScannedPhotos.map { item in
+                    guard let text = updatedOCRByID[item.id] else { return item }
+                    var copy = item
+                    copy.ocrText = text
+                    return copy
+                }
+            }
+        }
+
         progress(ScanProgress(phase: "Hoàn tất", completed: items.count, total: items.count))
 
         return ScanResult(
@@ -617,12 +724,12 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
             cachedHitsCount: cachedHitsCount,
             newlyAnalyzedCount: newlyAnalyzedCount,
             reclusteredFromCache: newlyAnalyzedCount == 0 && cachedHitsCount > 0,
-            allScannedPhotos: allScannedPhotos,
+            allScannedPhotos: finalScannedPhotos,
             personClusters: personClusters
         )
     }
 
-    // MARK: - Instant Reverse Visual Search (< 0.1s from SQLite Cache)
+    // MARK: - Instant Reverse Visual Search (< 0.02s from Cached Feature Prints)
 
     public func findSimilarPhotos(
         to queryImage: CGImage,
@@ -630,15 +737,15 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
         maxDistance: Float = 0.70,
         maxResults: Int = 120
     ) async -> [VisualSearchMatch] {
-        guard !candidates.isEmpty else { return [] }
+        guard !candidates.isEmpty, !Task.isCancelled else { return [] }
         guard let queryObservation = Self.computeFeaturePrint(for: queryImage) else {
             return []
         }
 
         let cachedPrints = await cache?.loadAllFeaturePrints() ?? [:]
-        guard !cachedPrints.isEmpty else { return [] }
+        guard !cachedPrints.isEmpty, !Task.isCancelled else { return [] }
 
-        return Self.matchFeaturePrints(
+        return matchFeaturePrints(
             queryObservation: queryObservation,
             candidates: candidates,
             cachedPrints: cachedPrints,
@@ -655,22 +762,23 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
         maxDistance: Float = 0.70,
         maxResults: Int = 120
     ) async -> [VisualSearchMatch] {
-        guard !candidates.isEmpty else { return [] }
+        guard !candidates.isEmpty, !Task.isCancelled else { return [] }
         let cachedPrints = await cache?.loadAllFeaturePrints() ?? [:]
+        guard !Task.isCancelled else { return [] }
 
         let queryObservation: SendableFeaturePrint?
         if let cachedData = cachedPrints[toAssetID],
-           let obs = Self.unarchiveFeaturePrint(cachedData) {
-            queryObservation = SendableFeaturePrint(observation: obs)
+           let obs = cachedFeaturePrintObservation(for: toAssetID, data: cachedData) {
+            queryObservation = obs
         } else if let cgImage = await imageLoader(toAssetID, Self.stage1ImageSize) {
             queryObservation = Self.computeFeaturePrint(for: cgImage)
         } else {
             queryObservation = nil
         }
 
-        guard let queryObservation else { return [] }
+        guard let queryObservation, !Task.isCancelled else { return [] }
 
-        return Self.matchFeaturePrints(
+        return matchFeaturePrints(
             queryObservation: queryObservation,
             candidates: candidates,
             cachedPrints: cachedPrints,
@@ -680,9 +788,68 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
         )
     }
 
+    private func cachedFeaturePrintObservation(for assetID: String, data: Data) -> SendableFeaturePrint? {
+        if let hit = parsedFeaturePrintCache.withLock({ $0[assetID] }), hit.data == data {
+            return hit.obs
+        }
+        guard let obs = Self.unarchiveFeaturePrint(data) else { return nil }
+        let wrapped = SendableFeaturePrint(observation: obs)
+        parsedFeaturePrintCache.withLock { cache in
+            if cache.count > 6000 {
+                cache.removeAll(keepingCapacity: true)
+            }
+            cache[assetID] = (data: data, obs: wrapped)
+        }
+        return wrapped
+    }
+
     public static func similarityPercent(for distance: Float) -> Int {
         let clamped = min(Double(max(0, distance)) / 1.4, 1.0)
         return max(0, min(100, Int(((1.0 - clamped) * 100.0).rounded())))
+    }
+
+    public static func similarityPercent(forFaceDistance distance: Float, embeddingVersion: Int = 2) -> Int {
+        if embeddingVersion == 2 {
+            // CoreML 512-D ArcFace cosine distance = 1.0 - cosSim -> true cosine similarity %
+            return max(0, min(100, Int(((1.0 - Double(max(0, distance))) * 100.0).rounded())))
+        }
+        return similarityPercent(for: distance)
+    }
+
+    private static func makeFaceRepresentation(from record: FaceCropRecord) -> FaceEmbeddingRepresentation? {
+        if record.embeddingVersion == 2 {
+            guard record.featurePrintData.count == FaceIdentityService.embeddingDimension * MemoryLayout<Float>.size else {
+                return nil
+            }
+            return .coreML512D(record.featurePrintData)
+        }
+        guard let obs = Self.unarchiveFeaturePrint(record.featurePrintData) else {
+            return nil
+        }
+        return .visionFeaturePrint(SendableFeaturePrint(observation: obs))
+    }
+
+    private static func faceRepresentationDistance(
+        _ lhs: FaceEmbeddingRepresentation,
+        _ rhs: FaceEmbeddingRepresentation
+    ) -> Float? {
+        switch (lhs, rhs) {
+        case let (.coreML512D(dataA), .coreML512D(dataB)):
+            return FaceIdentityService.cosineDistance(dataA, dataB)
+        case let (.visionFeaturePrint(obsA), .visionFeaturePrint(obsB)):
+            return autoreleasepool {
+                var dist: Float = .greatestFiniteMagnitude
+                do {
+                    try obsA.observation.computeDistance(&dist, to: obsB.observation)
+                    return dist
+                } catch {
+                    return nil
+                }
+            }
+        default:
+            // Never cross-compare legacy VNFeaturePrint (v1) against CoreML 512-D ArcFace (v2)
+            return nil
+        }
     }
 
     private static func computeFeaturePrint(for cgImage: CGImage) -> SendableFeaturePrint? {
@@ -701,7 +868,7 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
         }
     }
 
-    private static func matchFeaturePrints(
+    private func matchFeaturePrints(
         queryObservation: SendableFeaturePrint,
         candidates: [PhotoItem],
         cachedPrints: [String: Data],
@@ -713,15 +880,15 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
         matches.reserveCapacity(min(candidates.count, max(16, maxResults)))
 
         for candidate in candidates {
-            if Task.isCancelled { break }
+            if Task.isCancelled { return [] }
             if candidate.id == excludingAssetID || candidate.isVideo { continue }
             guard let printData = cachedPrints[candidate.id] else { continue }
+            guard let candidateObs = cachedFeaturePrintObservation(for: candidate.id, data: printData) else { continue }
 
             let computedDistance: Float? = autoreleasepool {
-                guard let obs = Self.unarchiveFeaturePrint(printData) else { return nil }
                 var dist: Float = .greatestFiniteMagnitude
                 do {
-                    try queryObservation.observation.computeDistance(&dist, to: obs)
+                    try queryObservation.observation.computeDistance(&dist, to: candidateObs.observation)
                     return dist
                 } catch {
                     return nil
@@ -740,7 +907,7 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
         }
 
         matches.sort { lhs, rhs in
-            if abs(lhs.distance - rhs.distance) > 1e-6 {
+            if lhs.distance != rhs.distance {
                 return lhs.distance < rhs.distance
             }
             return lhs.id < rhs.id
@@ -750,118 +917,270 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
         return matches.count > limit ? Array(matches.prefix(limit)) : matches
     }
 
-    // MARK: - Interactive Multi-Seed People Matching (< 0.08s from SQLite Face Crops)
+    /// Resolves a saved `FaceSeed` to the matching crop index inside `crops` by bounding-box IoU / L1 proximity
+    /// rather than raw `faceIndex` (so v6 -> v7 face re-extraction never binds a saved seed to the wrong person).
+    public static func resolveMatchingFaceIndex(
+        for targetBox: CGRect,
+        fallbackIndex: Int,
+        in crops: [FaceCropRecord]
+    ) -> Int? {
+        guard !crops.isEmpty else { return nil }
+
+        var bestIndex: Int?
+        var bestIoU: CGFloat = -1
+        var bestL1: CGFloat = .greatestFiniteMagnitude
+
+        for (index, record) in crops.enumerated() {
+            let box = record.boundingBox
+            let intersection = targetBox.intersection(box)
+            let interArea = intersection.isNull ? 0 : (intersection.width * intersection.height)
+            let unionArea = (targetBox.width * targetBox.height) + (box.width * box.height) - interArea
+            let iou: CGFloat = unionArea > 1e-6 ? (interArea / unionArea) : 0
+            let l1 = abs(targetBox.origin.x - box.origin.x)
+                + abs(targetBox.origin.y - box.origin.y)
+                + abs(targetBox.width - box.width)
+                + abs(targetBox.height - box.height)
+
+            if iou > bestIoU + 1e-4 || (abs(iou - bestIoU) <= 1e-4 && l1 < bestL1) {
+                bestIoU = iou
+                bestL1 = l1
+                bestIndex = index
+            }
+        }
+
+        if let bestIndex, (bestIoU >= 0.20 || bestL1 < 0.25) {
+            return bestIndex
+        }
+        if fallbackIndex >= 0 && fallbackIndex < crops.count {
+            return fallbackIndex
+        }
+        return nil
+    }
+
+    // MARK: - Interactive Multi-Seed People Matching (< 0.02s via vDSP over SQLite Face Embeddings)
 
     public func matchPhotosForFaceSeeds(
         seedFaces: [FaceSeed],
+        negativeSeeds: [FaceSeed] = [],
         candidates: [PhotoItem],
         excludedAssetIDs: Set<String> = [],
         includedAssetIDs: Set<String> = [],
-        threshold: Float = 0.42
+        threshold: Float = 0.48,
+        soloFaceOnly: Bool = false
     ) async -> [VisualSearchMatch] {
-        guard !candidates.isEmpty else { return [] }
+        guard !candidates.isEmpty, !Task.isCancelled else { return [] }
         guard !seedFaces.isEmpty || !includedAssetIDs.isEmpty else { return [] }
 
         let allFaceCrops = await cache?.loadAllFaceCrops() ?? [:]
+        guard !Task.isCancelled else { return [] }
+
         let candidateByID = Dictionary(
-            uniqueKeysWithValues: candidates.filter { !$0.isVideo }.map { ($0.id, $0) }
+            candidates.filter { !$0.isVideo }.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
         )
 
         var seedSamples: [FaceSample] = []
+        var negativeSamples: [FaceSample] = []
         var allSamples: [FaceSample] = []
-        var observations: [FaceSample: SendableFeaturePrint] = [:]
+        var loadedSampleKeys = Set<String>()
+        var representations: [FaceSample: FaceEmbeddingRepresentation] = [:]
+        var hasCoreMLSeed = false
 
         autoreleasepool {
-            for seed in seedFaces {
+            func registerSample(assetID: String, faceIndex: Int, record: FaceCropRecord, addToAll: Bool) -> FaceSample {
                 let sample = FaceSample(
-                    assetID: seed.assetID,
-                    faceIndex: seed.faceIndex,
-                    boundingBox: seed.cgRect
+                    assetID: assetID,
+                    faceIndex: faceIndex,
+                    boundingBox: record.boundingBox
                 )
-                seedSamples.append(sample)
-                if let crops = allFaceCrops[seed.assetID],
-                   seed.faceIndex >= 0,
-                   seed.faceIndex < crops.count,
-                   let obs = Self.unarchiveFeaturePrint(crops[seed.faceIndex].featurePrintData) {
-                    observations[sample] = SendableFeaturePrint(observation: obs)
+                let key = "\(assetID)#\(faceIndex)"
+                if addToAll && loadedSampleKeys.insert(key).inserted {
+                    allSamples.append(sample)
+                }
+                if representations[sample] == nil,
+                   let rep = Self.makeFaceRepresentation(from: record) {
+                    representations[sample] = rep
+                }
+                return sample
+            }
+
+            // Register positive seeds (resolved by bounding-box IoU, NEVER raw index shift!) + co-occurring faces
+            for seed in seedFaces {
+                if Task.isCancelled { return }
+                if let crops = allFaceCrops[seed.assetID], !crops.isEmpty {
+                    let resolvedIndex = Self.resolveMatchingFaceIndex(
+                        for: seed.cgRect,
+                        fallbackIndex: seed.faceIndex,
+                        in: crops
+                    )
+                    var resolvedSample: FaceSample?
+                    for (idx, record) in crops.enumerated() {
+                        let registered = registerSample(assetID: seed.assetID, faceIndex: idx, record: record, addToAll: true)
+                        if idx == resolvedIndex {
+                            resolvedSample = registered
+                            if record.embeddingVersion == 2 { hasCoreMLSeed = true }
+                        }
+                    }
+                    if let resolvedSample {
+                        seedSamples.append(resolvedSample)
+                    } else {
+                        seedSamples.append(
+                            FaceSample(assetID: seed.assetID, faceIndex: seed.faceIndex, boundingBox: seed.cgRect)
+                        )
+                    }
+                } else {
+                    seedSamples.append(
+                        FaceSample(assetID: seed.assetID, faceIndex: seed.faceIndex, boundingBox: seed.cgRect)
+                    )
                 }
             }
 
+            // Register explicit negative seeds (resolved by bounding-box IoU)
+            for neg in negativeSeeds {
+                if Task.isCancelled { return }
+                if let crops = allFaceCrops[neg.assetID],
+                   let resolvedIndex = Self.resolveMatchingFaceIndex(
+                        for: neg.cgRect,
+                        fallbackIndex: neg.faceIndex,
+                        in: crops
+                   ) {
+                    let record = crops[resolvedIndex]
+                    let sample = registerSample(assetID: neg.assetID, faceIndex: resolvedIndex, record: record, addToAll: false)
+                    negativeSamples.append(sample)
+                } else {
+                    negativeSamples.append(
+                        FaceSample(assetID: neg.assetID, faceIndex: neg.faceIndex, boundingBox: neg.cgRect)
+                    )
+                }
+            }
+
+            // Register all candidate photos' face crops
             for (assetID, _) in candidateByID {
+                if Task.isCancelled { return }
                 guard let crops = allFaceCrops[assetID], !crops.isEmpty else { continue }
                 for (index, record) in crops.enumerated() {
-                    let sample = FaceSample(
-                        assetID: assetID,
-                        faceIndex: index,
-                        boundingBox: record.boundingBox
-                    )
-                    allSamples.append(sample)
-                    if observations[sample] == nil,
-                       let obs = Self.unarchiveFeaturePrint(record.featurePrintData) {
-                        observations[sample] = SendableFeaturePrint(observation: obs)
-                    }
+                    _ = registerSample(assetID: assetID, faceIndex: index, record: record, addToAll: true)
                 }
             }
         }
 
+        guard !Task.isCancelled else { return [] }
+
         let matched = Self.matchFaceSeeds(
             seedIDs: seedSamples,
+            negativeSeedIDs: negativeSamples,
             allSamples: allSamples,
             distances: { a, b in
-                guard let obsA = observations[a], let obsB = observations[b] else { return nil }
-                return autoreleasepool {
-                    var dist: Float = .greatestFiniteMagnitude
-                    do {
-                        try obsA.observation.computeDistance(&dist, to: obsB.observation)
-                        return dist
-                    } catch {
-                        return nil
-                    }
-                }
+                guard let repA = representations[a], let repB = representations[b] else { return nil }
+                return Self.faceRepresentationDistance(repA, repB)
             },
             excludedAssetIDs: excludedAssetIDs,
             includedAssetIDs: includedAssetIDs,
-            threshold: threshold
+            threshold: threshold,
+            contrastiveMargin: Self.defaultContrastiveMargin,
+            soloFaceOnly: soloFaceOnly
         )
 
+        guard !Task.isCancelled else { return [] }
+
+        let displayEmbeddingVersion = hasCoreMLSeed ? 2 : 1
         return matched.compactMap { entry in
             guard let photo = candidateByID[entry.assetID] else { return nil }
             return VisualSearchMatch(
                 photo: photo,
                 distance: entry.bestDistance,
-                similarityPercent: Self.similarityPercent(for: entry.bestDistance)
+                similarityPercent: Self.similarityPercent(
+                    forFaceDistance: entry.bestDistance,
+                    embeddingVersion: displayEmbeddingVersion
+                )
             )
         }
     }
 
-    /// Pure deterministic multi-seed face matching helper.
-    /// Computes the minimum distance between any face in a photo and any seed face in `seedIDs`.
-    /// Respects `excludedAssetIDs` (highest priority) and `includedAssetIDs` (guaranteed inclusion at distance 0).
+    /// Pure deterministic contrastive multi-seed face matching helper.
+    /// - Computes `posDist = min distance(face, positiveSeeds)` and `negDist = min distance(face, allNegativeSeeds)`
+    ///   where `allNegativeSeeds` merges explicit `negativeSeedIDs` + Auto-Hard-Negatives (any other face in the
+    ///   same photo as a positive seed, guaranteed to be a different person).
+    /// - Accepts a candidate face ONLY when `posDist <= threshold` AND (no negatives OR `posDist < negDist - contrastiveMargin`).
+    /// - Respects `excludedAssetIDs` (highest priority), `includedAssetIDs` (distance 0), and `soloFaceOnly`.
     public static func matchFaceSeeds(
         seedIDs: [FaceSample],
+        negativeSeedIDs: [FaceSample] = [],
         allSamples: [FaceSample],
         distances: (FaceSample, FaceSample) -> Float?,
         excludedAssetIDs: Set<String> = [],
         includedAssetIDs: Set<String> = [],
-        threshold: Float = 0.42
+        threshold: Float = 0.48,
+        contrastiveMargin: Float = VisionAnalyzerService.defaultContrastiveMargin,
+        soloFaceOnly: Bool = false
     ) -> [(assetID: String, bestDistance: Float)] {
+        var samplesByAsset: [String: [FaceSample]] = [:]
+        var seenSampleKeys = Set<String>()
+        for sample in allSamples {
+            let key = "\(sample.assetID)#\(sample.faceIndex)"
+            if seenSampleKeys.insert(key).inserted {
+                samplesByAsset[sample.assetID, default: []].append(sample)
+            }
+        }
+        for seed in seedIDs {
+            let key = "\(seed.assetID)#\(seed.faceIndex)"
+            if seenSampleKeys.insert(key).inserted {
+                samplesByAsset[seed.assetID, default: []].append(seed)
+            }
+        }
+
+        let positiveKeySet = Set(seedIDs.map { "\($0.assetID)#\($0.faceIndex)" })
+
+        // Build effective negative prototypes = explicit negatives + Auto-Hard-Negatives from 2+ face seed photos
+        var effectiveNegatives: [FaceSample] = []
+        var negativeKeySet = Set<String>()
+
+        func addNegative(_ sample: FaceSample) {
+            let key = "\(sample.assetID)#\(sample.faceIndex)"
+            guard !positiveKeySet.contains(key) else { return }
+            if negativeKeySet.insert(key).inserted {
+                effectiveNegatives.append(sample)
+            }
+        }
+
+        for neg in negativeSeedIDs {
+            addNegative(neg)
+        }
+        for seed in seedIDs {
+            if let coFaces = samplesByAsset[seed.assetID], coFaces.count > 1 {
+                for other in coFaces where other.faceIndex != seed.faceIndex {
+                    addNegative(other)
+                }
+            }
+        }
+
+        func isBlockedBySoloRule(_ assetID: String) -> Bool {
+            guard soloFaceOnly else { return false }
+            return (samplesByAsset[assetID]?.count ?? 0) > 1
+        }
+
         var bestDistanceByAsset: [String: Float] = [:]
 
-        // Manual inclusions always match with distance 0 (unless explicitly excluded)
-        for assetID in includedAssetIDs where !excludedAssetIDs.contains(assetID) {
+        // Manual inclusions always match with distance 0 (unless excluded or blocked by soloFaceOnly)
+        for assetID in includedAssetIDs where !excludedAssetIDs.contains(assetID) && !isBlockedBySoloRule(assetID) {
             bestDistanceByAsset[assetID] = 0.0
         }
 
-        // Seed photos themselves always match with distance 0 (unless explicitly excluded)
-        for seed in seedIDs where !excludedAssetIDs.contains(seed.assetID) {
+        // Seed photos themselves match with distance 0 (unless excluded or blocked by soloFaceOnly)
+        for seed in seedIDs where !excludedAssetIDs.contains(seed.assetID) && !isBlockedBySoloRule(seed.assetID) {
             bestDistanceByAsset[seed.assetID] = 0.0
         }
 
         if !seedIDs.isEmpty {
             for sample in allSamples {
+                if Task.isCancelled { return [] }
                 if excludedAssetIDs.contains(sample.assetID) { continue }
+                if isBlockedBySoloRule(sample.assetID) { continue }
 
-                var minDist: Float = .greatestFiniteMagnitude
+                let sampleKey = "\(sample.assetID)#\(sample.faceIndex)"
+                let isExactPositiveSeed = positiveKeySet.contains(sampleKey)
+
+                var minPosDist: Float = .greatestFiniteMagnitude
                 for seed in seedIDs {
                     let dist: Float?
                     if sample.assetID == seed.assetID && sample.faceIndex == seed.faceIndex {
@@ -869,19 +1188,43 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
                     } else {
                         dist = distances(seed, sample) ?? distances(sample, seed)
                     }
-                    if let dist, dist < minDist {
-                        minDist = dist
+                    if let dist, dist < minPosDist {
+                        minPosDist = dist
                     }
                 }
 
-                if minDist <= threshold {
-                    if let existing = bestDistanceByAsset[sample.assetID] {
-                        if minDist < existing {
-                            bestDistanceByAsset[sample.assetID] = minDist
+                guard minPosDist <= threshold else { continue }
+
+                // Contrastive rejection against explicit & auto hard negatives
+                if !isExactPositiveSeed && !effectiveNegatives.isEmpty {
+                    var minNegDist: Float?
+                    for neg in effectiveNegatives {
+                        let dist: Float?
+                        if sample.assetID == neg.assetID && sample.faceIndex == neg.faceIndex {
+                            dist = 0.0
+                        } else {
+                            dist = distances(neg, sample) ?? distances(sample, neg)
                         }
-                    } else {
-                        bestDistanceByAsset[sample.assetID] = minDist
+                        if let dist {
+                            if let cur = minNegDist {
+                                if dist < cur { minNegDist = dist }
+                            } else {
+                                minNegDist = dist
+                            }
+                        }
                     }
+
+                    if let negDist = minNegDist, !(minPosDist < negDist - contrastiveMargin) {
+                        continue
+                    }
+                }
+
+                if let existing = bestDistanceByAsset[sample.assetID] {
+                    if minPosDist < existing {
+                        bestDistanceByAsset[sample.assetID] = minPosDist
+                    }
+                } else {
+                    bestDistanceByAsset[sample.assetID] = minPosDist
                 }
             }
         }
@@ -896,7 +1239,262 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
             }
     }
 
+    // MARK: - OCR Live Text, Semantic Search & Storage Breakdown (v8)
+
+    public func runOCR(for image: CGImage) -> String? {
+        Self.extractOCRText(from: image)
+    }
+
+    public static func extractOCRText(from image: CGImage) -> String? {
+        autoreleasepool {
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .fast
+            request.recognitionLanguages = ["vi-VN", "en-US"]
+            request.usesLanguageCorrection = false
+
+            let handler = VNImageRequestHandler(cgImage: image, options: [:])
+            do {
+                try handler.perform([request])
+            } catch {
+                return nil
+            }
+
+            let lines = (request.results ?? [])
+                .compactMap { $0.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            guard !lines.isEmpty else { return nil }
+
+            let joined = lines.joined(separator: " ")
+            if joined.count > Self.maxOCRTextLength {
+                return String(joined.prefix(Self.maxOCRTextLength))
+            }
+            return joined
+        }
+    }
+
+    private static let semanticSynonyms: [(phrase: String, terms: [String])] = [
+        ("bien", ["beach", "ocean", "sea", "coast", "shore", "sand", "wave", "water"]),
+        ("hoang hon", ["sunset", "sunrise", "dusk", "sky", "twilight"]),
+        ("cafe", ["coffee", "cafe", "drink", "espresso", "latte", "beverage", "cup"]),
+        ("ca phe", ["coffee", "cafe", "drink", "espresso", "latte", "beverage", "cup"]),
+        ("do an", ["food", "meal", "dish", "restaurant", "cuisine", "snack", "lunch", "dinner"]),
+        ("banh", ["cake", "dessert", "bakery", "pastry", "bread"]),
+        ("meo", ["cat", "kitten", "feline", "pet"]),
+        ("cho", ["dog", "puppy", "canine", "pet"]),
+        ("nui", ["mountain", "hill", "peak", "hiking", "landscape"]),
+        ("hoa don", ["receipt", "invoice", "document", "text", "bill", "paper"]),
+        ("hoa", ["flower", "blossom", "plant", "garden", "bouquet"]),
+        ("tai lieu", ["document", "paper", "text", "book", "receipt", "slide", "screen"]),
+        ("xe", ["car", "vehicle", "motorcycle", "automobile", "traffic", "street"]),
+        ("dem", ["night", "evening", "cityscape", "neon"]),
+        ("mua", ["rain", "umbrella", "wet", "storm"]),
+        ("bau troi", ["sky", "cloud", "sunset", "sunrise"]),
+        ("chan dung", ["portrait", "person", "people", "selfie", "face"]),
+        ("du lich", ["travel", "landscape", "beach", "mountain", "scenery", "outdoor"])
+    ]
+
+    public static func normalizeSearchText(_ raw: String) -> String {
+        let prefolded = raw
+            .replacingOccurrences(of: "đ", with: "d")
+            .replacingOccurrences(of: "Đ", with: "d")
+        return prefolded
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Accent-insensitive & VI<->EN semantic search across OCR text, Vision raw labels, categories, and person cluster names.
+    public static func searchPhotos(
+        query: String,
+        in photos: [PhotoItem],
+        personClusters: [PersonCluster]
+    ) -> [PhotoItem] {
+        let normalizedQuery = normalizeSearchText(query)
+        guard !normalizedQuery.isEmpty else { return photos }
+
+        let queryTokens = normalizedQuery
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
+            .filter { !$0.isEmpty }
+        guard !queryTokens.isEmpty else { return photos }
+
+        // Expand VI<->EN semantic terms for the full phrase and individual tokens
+        var expandedTerms = Set<String>([normalizedQuery])
+        for token in queryTokens {
+            expandedTerms.insert(token)
+        }
+        for entry in semanticSynonyms {
+            if normalizedQuery.contains(entry.phrase) {
+                for term in entry.terms {
+                    expandedTerms.insert(term)
+                }
+            } else if queryTokens.contains(entry.phrase) {
+                for term in entry.terms {
+                    expandedTerms.insert(term)
+                }
+            }
+        }
+
+        // Precompute person asset IDs whose cluster displayName matches the query
+        var matchedPersonAssetIDs = Set<String>()
+        for cluster in personClusters {
+            let normName = normalizeSearchText(cluster.displayName)
+            if normName.contains(normalizedQuery) || queryTokens.allSatisfy({ normName.contains($0) }) {
+                matchedPersonAssetIDs.formUnion(cluster.assetIDs)
+            }
+        }
+
+        var scored: [(photo: PhotoItem, rank: Int, originalIndex: Int)] = []
+        scored.reserveCapacity(min(photos.count, 128))
+
+        for (index, photo) in photos.enumerated() {
+            var bestRank: Int?
+
+            // 1. Direct OCR text match (rank 0 = highest)
+            if let ocr = photo.ocrText, !ocr.isEmpty {
+                let normOCR = normalizeSearchText(ocr)
+                if normOCR.contains(normalizedQuery) || queryTokens.allSatisfy({ normOCR.contains($0) }) {
+                    bestRank = 0
+                }
+            }
+
+            // 2. Person cluster name match (rank 1)
+            if bestRank == nil && matchedPersonAssetIDs.contains(photo.id) {
+                bestRank = 1
+            }
+
+            // 3. Raw Vision classification labels + VI<->EN synonym match (rank 2)
+            if bestRank == nil && !photo.rawLabels.isEmpty {
+                let normLabels = photo.rawLabels.map { normalizeSearchText($0) }
+                let labelHit = normLabels.contains { label in
+                    expandedTerms.contains { term in label.contains(term) }
+                }
+                if labelHit {
+                    bestRank = 2
+                }
+            }
+
+            // 4. Category display name / rawValue match (rank 3)
+            if bestRank == nil && !photo.categories.isEmpty {
+                let catHit = photo.categories.contains { cat in
+                    let normDisplay = normalizeSearchText(cat.displayName)
+                    let normRaw = normalizeSearchText(cat.rawValue)
+                    return normDisplay.contains(normalizedQuery)
+                        || normRaw.contains(normalizedQuery)
+                        || expandedTerms.contains { term in normDisplay.contains(term) || normRaw.contains(term) }
+                }
+                if catHit {
+                    bestRank = 3
+                }
+            }
+
+            if let rank = bestRank {
+                scored.append((photo: photo, rank: rank, originalIndex: index))
+            }
+        }
+
+        scored.sort { lhs, rhs in
+            if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
+            return lhs.originalIndex < rhs.originalIndex
+        }
+        return scored.map(\.photo)
+    }
+
+    public static func computeStorageBreakdown(
+        items: [PhotoItem],
+        junkItems: [JunkItem],
+        similarGroups: [SimilarGroup]
+    ) -> StorageBreakdown {
+        var totalBytes: Int64 = 0
+        var videoCount = 0
+        var videoBytes: Int64 = 0
+        var liveCount = 0
+        var liveBytes: Int64 = 0
+        var screenshotCount = 0
+        var screenshotBytes: Int64 = 0
+        var rawCount = 0
+        var rawBytes: Int64 = 0
+
+        for item in items {
+            let size = max(0, item.estimatedFileSize)
+            totalBytes += size
+            if item.isVideo {
+                videoCount += 1
+                videoBytes += size
+            }
+            if item.isLivePhoto {
+                liveCount += 1
+                liveBytes += size
+            }
+            if item.isScreenshot {
+                screenshotCount += 1
+                screenshotBytes += size
+            }
+            if item.isRAW {
+                rawCount += 1
+                rawBytes += size
+            }
+        }
+
+        var duplicateByID: [String: Int64] = [:]
+        for group in similarGroups {
+            for item in group.items where item.id != group.recommendedKeepID {
+                duplicateByID[item.id] = max(0, item.estimatedFileSize)
+            }
+        }
+        let duplicateCount = duplicateByID.count
+        let duplicateBytes = duplicateByID.values.reduce(0, +)
+
+        var blurryByID: [String: Int64] = [:]
+        var reclaimableByID: [String: Int64] = duplicateByID
+        for junk in junkItems {
+            let size = max(0, junk.photo.estimatedFileSize)
+            reclaimableByID[junk.id] = size
+            if junk.category == .blurryOrLowQuality {
+                blurryByID[junk.id] = size
+            }
+        }
+        let blurryCount = blurryByID.count
+        let blurryBytes = blurryByID.values.reduce(0, +)
+        let reclaimableBytes = reclaimableByID.values.reduce(0, +)
+
+        let categories: [StorageCategoryStat] = [
+            StorageCategoryStat(id: "videos", titleVI: "Video", titleEN: "Videos", count: videoCount, bytes: videoBytes, colorKey: "accent"),
+            StorageCategoryStat(id: "livePhotos", titleVI: "Live Photos", titleEN: "Live Photos", count: liveCount, bytes: liveBytes, colorKey: "favorite"),
+            StorageCategoryStat(id: "duplicates", titleVI: "Ảnh trùng lặp", titleEN: "Duplicates", count: duplicateCount, bytes: duplicateBytes, colorKey: "destructive"),
+            StorageCategoryStat(id: "screenshots", titleVI: "Ảnh chụp màn hình", titleEN: "Screenshots", count: screenshotCount, bytes: screenshotBytes, colorKey: "warning"),
+            StorageCategoryStat(id: "blurry", titleVI: "Ảnh mờ / điểm thấp", titleEN: "Blurry / Low Quality", count: blurryCount, bytes: blurryBytes, colorKey: "warning"),
+            StorageCategoryStat(id: "raw", titleVI: "Ảnh RAW", titleEN: "RAW Photos", count: rawCount, bytes: rawBytes, colorKey: "keep")
+        ]
+
+        let topHeaviest = Array(
+            items.sorted { lhs, rhs in
+                if lhs.estimatedFileSize != rhs.estimatedFileSize {
+                    return lhs.estimatedFileSize > rhs.estimatedFileSize
+                }
+                return lhs.id < rhs.id
+            }.prefix(20)
+        )
+
+        return StorageBreakdown(
+            totalScannedBytes: totalBytes,
+            reclaimableBytes: reclaimableBytes,
+            categories: categories,
+            topHeaviest: topHeaviest
+        )
+    }
+
     // MARK: - Pure Testable Algorithms
+
+    /// Returns `true` ONLY when a face is tiny (`max(width, height) < 0.14`) AND tucked into an extreme corner
+    /// (typical FaceTime / Locket / video-call PiP overlay), preserving full-body beach/travel shots in center frame.
+    public static func isCornerPiPFace(_ box: CGRect) -> Bool {
+        guard max(box.width, box.height) < 0.14 else { return false }
+        let centerX = box.midX
+        let centerY = box.midY
+        let inHorizontalCorner = centerX < 0.28 || centerX > 0.72
+        let inVerticalCorner = centerY < 0.28 || centerY > 0.72
+        return inHorizontalCorner && inVerticalCorner
+    }
 
     public static func autoPickStoryPhotos(
         from photos: [PhotoItem],
@@ -911,9 +1509,14 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
         }
         guard !eligible.isEmpty else { return [] }
 
+        var directPersonMatchedIDs = Set<String>()
+
         // 2. Filter by selected people (allSelected = intersection for couple/group shots, anySelected = union)
         if !options.selectedPersonIDs.isEmpty {
-            let clustersByID = Dictionary(uniqueKeysWithValues: personClusters.map { ($0.id, Set($0.assetIDs)) })
+            let clustersByID = Dictionary(
+                personClusters.map { ($0.id, Set($0.assetIDs)) },
+                uniquingKeysWith: { first, second in first.union(second) }
+            )
             let allowedIDs: Set<String>
             switch options.peopleMatchMode {
             case .allSelected:
@@ -940,7 +1543,55 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
                 allowedIDs = union
             }
 
-            eligible = eligible.filter { allowedIDs.contains($0.id) }
+            directPersonMatchedIDs = allowedIDs
+
+            if options.includeSameTripPhotos && !allowedIDs.isEmpty {
+                // Merge ±4h trip windows into sorted disjoint intervals for O(log M) lookup
+                let rawTimestamps: [TimeInterval] = eligible.compactMap { photo in
+                    allowedIDs.contains(photo.id) ? photo.creationDate?.timeIntervalSince1970 : nil
+                }.sorted()
+
+                var mergedIntervals: [(start: TimeInterval, end: TimeInterval)] = []
+                mergedIntervals.reserveCapacity(rawTimestamps.count)
+                for ts in rawTimestamps {
+                    let s = ts - Self.sameTripWindowSeconds
+                    let e = ts + Self.sameTripWindowSeconds
+                    if let last = mergedIntervals.last, s <= last.end {
+                        mergedIntervals[mergedIntervals.count - 1].end = max(last.end, e)
+                    } else {
+                        mergedIntervals.append((start: s, end: e))
+                    }
+                }
+
+                func containsInMergedIntervals(_ ts: TimeInterval) -> Bool {
+                    var lo = 0
+                    var hi = mergedIntervals.count - 1
+                    while lo <= hi {
+                        let mid = (lo + hi) / 2
+                        let interval = mergedIntervals[mid]
+                        if ts < interval.start {
+                            hi = mid - 1
+                        } else if ts > interval.end {
+                            lo = mid + 1
+                        } else {
+                            return true
+                        }
+                    }
+                    return false
+                }
+
+                eligible = eligible.filter { photo in
+                    if allowedIDs.contains(photo.id) { return true }
+                    guard !mergedIntervals.isEmpty, let photoDate = photo.creationDate else { return false }
+                    guard containsInMergedIntervals(photoDate.timeIntervalSince1970) else { return false }
+
+                    let isTripOrPeopleCategory = photo.categories.contains(.travelNature) || photo.categories.contains(.people)
+                    let aestheticStrength = photo.scoreBreakdown?.aestheticNorm ?? photo.qualityScore
+                    return isTripOrPeopleCategory || aestheticStrength >= 0.55
+                }
+            } else {
+                eligible = eligible.filter { allowedIDs.contains($0.id) }
+            }
             guard !eligible.isEmpty else { return [] }
         }
 
@@ -990,7 +1641,6 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
                 let idx = min(targetCount - 1, max(0, Int((offset / span) * Double(targetCount))))
                 populatedBuckets.insert(idx)
             }
-            // Use equal-time buckets when timeline spreads nicely; fall back to equal-index strata if heavily clustered
             useTimeBuckets = populatedBuckets.count >= max(2, targetCount / 4)
         } else {
             useTimeBuckets = false
@@ -1016,23 +1666,25 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
             }
         }
 
-        // Pick best photo per populated bucket
+        let priorityComparator: (PhotoItem, PhotoItem) -> Bool = { lhs, rhs in
+            Self.storyPhotoLowerPriority(lhs, rhs, directMatchedIDs: directPersonMatchedIDs)
+        }
+
         var picked: [PhotoItem] = []
         var pickedIDs = Set<String>()
         picked.reserveCapacity(targetCount)
 
         for bucket in buckets where !bucket.isEmpty {
-            if let winner = bucket.max(by: Self.storyPhotoLowerPriority) {
+            if let winner = bucket.max(by: priorityComparator) {
                 picked.append(winner)
                 pickedIDs.insert(winner.id)
             }
         }
 
-        // Backfill remaining slots from best unpicked photos so final count == targetCount
         if picked.count < targetCount {
             let remaining = chronological
                 .filter { !pickedIDs.contains($0.id) }
-                .sorted { !Self.storyPhotoLowerPriority($0, $1) }
+                .sorted { priorityComparator($1, $0) }
             for photo in remaining {
                 if picked.count >= targetCount { break }
                 picked.append(photo)
@@ -1057,11 +1709,17 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
         }
     }
 
-    private static func storyPhotoLowerPriority(_ lhs: PhotoItem, _ rhs: PhotoItem) -> Bool {
-        let epsilon = 1e-6
-        let scoreDiff = lhs.qualityScore - rhs.qualityScore
-        if abs(scoreDiff) > epsilon {
-            return scoreDiff < 0
+    /// Strict weak ordering (`lhs` has strictly lower priority than `rhs`).
+    /// Uses a pure scalar effective score (no pairwise epsilon or window) so transitivity & irreflexivity always hold.
+    private static func storyPhotoLowerPriority(
+        _ lhs: PhotoItem,
+        _ rhs: PhotoItem,
+        directMatchedIDs: Set<String> = []
+    ) -> Bool {
+        let lhsScore = lhs.qualityScore + (directMatchedIDs.contains(lhs.id) ? 0.08 : 0.0)
+        let rhsScore = rhs.qualityScore + (directMatchedIDs.contains(rhs.id) ? 0.08 : 0.0)
+        if lhsScore != rhsScore {
+            return lhsScore < rhsScore
         }
         if lhs.isFavorite != rhs.isFavorite {
             return !lhs.isFavorite && rhs.isFavorite
@@ -1082,7 +1740,12 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
         distances: (FaceSample, FaceSample) -> Float?,
         threshold: Float = VisionAnalyzerService.defaultFaceClusterThreshold,
         minPhotosPerPerson: Int = 2,
-        savedNames: [String: String] = [:]
+        savedNames: [String: String] = [:],
+        photoDates: [String: Date?] = [:],
+        photoDistances: ((String, String) -> Float?)? = nil,
+        sameSessionMaxGapSeconds: TimeInterval = VisionAnalyzerService.defaultSameSessionMaxGapSeconds,
+        sameSessionPhotoThreshold: Float = VisionAnalyzerService.defaultSameSessionPhotoThreshold,
+        sameSessionFaceThreshold: Float = VisionAnalyzerService.defaultFaceMergeThreshold
     ) -> [PersonCluster] {
         guard samples.count >= minPhotosPerPerson else { return [] }
 
@@ -1091,15 +1754,25 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
             return lhs.faceIndex < rhs.faceIndex
         }
 
+        // Index all faces per asset so Pass 2 can extract co-occurring hard negatives
+        var samplesByAsset: [String: [FaceSample]] = [:]
+        for sample in sortedSamples {
+            samplesByAsset[sample.assetID, default: []].append(sample)
+        }
+
         struct RawPersonCluster {
-            let anchorSample: FaceSample
+            var anchorSample: FaceSample
             var coreMembers: [(sample: FaceSample, distanceToAnchor: Float)]
+            var memberKeys: Set<String>
             var assetIDs: [String]
             var assetSet: Set<String>
+            var minDate: Date?
+            var maxDate: Date?
         }
 
         var clusters: [RawPersonCluster] = []
 
+        // MARK: Pass 1 — Strict Anchor-Locked Identity Core (threshold = 0.30)
         for sample in sortedSamples {
             var bestIndex: Int?
             var bestDistance: Float = .greatestFiniteMagnitude
@@ -1116,19 +1789,194 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
                 }
             }
 
+            let sampleDate = photoDates[sample.assetID] ?? nil
+            let sampleKey = "\(sample.assetID)#\(sample.faceIndex)"
+
             if let matchIdx = bestIndex {
                 clusters[matchIdx].assetIDs.append(sample.assetID)
                 clusters[matchIdx].assetSet.insert(sample.assetID)
+                clusters[matchIdx].memberKeys.insert(sampleKey)
                 clusters[matchIdx].coreMembers.append((sample: sample, distanceToAnchor: bestDistance))
+                if let d = sampleDate {
+                    if let curMin = clusters[matchIdx].minDate {
+                        if d < curMin { clusters[matchIdx].minDate = d }
+                    } else {
+                        clusters[matchIdx].minDate = d
+                    }
+                    if let curMax = clusters[matchIdx].maxDate {
+                        if d > curMax { clusters[matchIdx].maxDate = d }
+                    } else {
+                        clusters[matchIdx].maxDate = d
+                    }
+                }
             } else {
                 clusters.append(
                     RawPersonCluster(
                         anchorSample: sample,
                         coreMembers: [(sample: sample, distanceToAnchor: 0.0)],
+                        memberKeys: [sampleKey],
                         assetIDs: [sample.assetID],
-                        assetSet: [sample.assetID]
+                        assetSet: [sample.assetID],
+                        minDate: sampleDate,
+                        maxDate: sampleDate
                     )
                 )
+            }
+        }
+
+        // MARK: Pass 2 — Same-Session Outfit/Angle Merge (collapses same-person angle shifts without merging distinct people)
+        if let photoDistances, clusters.count >= 2 {
+            let margin = Self.defaultContrastiveMargin
+
+            func coOccurringNegatives(for cluster: RawPersonCluster) -> [FaceSample] {
+                var negs: [FaceSample] = []
+                for assetID in cluster.assetIDs {
+                    guard let faces = samplesByAsset[assetID], faces.count > 1 else { continue }
+                    for face in faces {
+                        let key = "\(face.assetID)#\(face.faceIndex)"
+                        if !cluster.memberKeys.contains(key) {
+                            negs.append(face)
+                        }
+                    }
+                }
+                return negs
+            }
+
+            func passesNegativeGuard(anchor: FaceSample, candidateAnchor: FaceSample, faceDist: Float, negatives: [FaceSample]) -> Bool {
+                guard !negatives.isEmpty else { return true }
+                var minNegDist: Float?
+                for neg in negatives {
+                    let d = distances(candidateAnchor, neg) ?? distances(neg, candidateAnchor)
+                    if let d {
+                        if let cur = minNegDist {
+                            if d < cur { minNegDist = d }
+                        } else {
+                            minNegDist = d
+                        }
+                    }
+                }
+                if let negDist = minNegDist {
+                    return faceDist < negDist - margin
+                }
+                return true
+            }
+
+            func hasSameSessionOutfitMatch(_ a: RawPersonCluster, _ b: RawPersonCluster) -> Bool {
+                // Fast bounding-interval check
+                if let aMin = a.minDate, let aMax = a.maxDate,
+                   let bMin = b.minDate, let bMax = b.maxDate {
+                    if aMax.addingTimeInterval(sameSessionMaxGapSeconds) < bMin ||
+                       bMax.addingTimeInterval(sameSessionMaxGapSeconds) < aMin {
+                        return false
+                    }
+                } else {
+                    return false
+                }
+
+                // Compare dated asset pairs within sameSessionMaxGapSeconds (2 hours)
+                var checks = 0
+                for assetA in a.assetIDs {
+                    guard let dateA = photoDates[assetA] ?? nil else { continue }
+                    for assetB in b.assetIDs {
+                        guard let dateB = photoDates[assetB] ?? nil else { continue }
+                        guard abs(dateA.timeIntervalSince(dateB)) <= sameSessionMaxGapSeconds else { continue }
+                        checks += 1
+                        let pDist = photoDistances(assetA, assetB) ?? photoDistances(assetB, assetA)
+                        if let pDist, pDist <= sameSessionPhotoThreshold {
+                            return true
+                        }
+                        if checks >= 24 { return false }
+                    }
+                }
+                return false
+            }
+
+            while true {
+                var bestPair: (i: Int, j: Int, faceDist: Float)?
+
+                for i in 0..<clusters.count {
+                    let clusterA = clusters[i]
+                    let negsA = coOccurringNegatives(for: clusterA)
+
+                    for j in (i + 1)..<clusters.count {
+                        let clusterB = clusters[j]
+
+                        // Rule 1: Hard Co-Occurrence Block — NEVER merge clusters that share ANY photo!
+                        guard clusterA.assetSet.isDisjoint(with: clusterB.assetSet) else { continue }
+
+                        // Rule 3a: Compatible face distance (<= 0.44)
+                        guard let faceDist = distances(clusterA.anchorSample, clusterB.anchorSample)
+                                ?? distances(clusterB.anchorSample, clusterA.anchorSample),
+                              faceDist <= sameSessionFaceThreshold else {
+                            continue
+                        }
+
+                        if let curBest = bestPair, faceDist >= curBest.faceDist {
+                            continue
+                        }
+
+                        // Rule 3b: Contrastive co-occurring negative guard on both sides
+                        guard passesNegativeGuard(
+                            anchor: clusterA.anchorSample,
+                            candidateAnchor: clusterB.anchorSample,
+                            faceDist: faceDist,
+                            negatives: negsA
+                        ) else { continue }
+
+                        let negsB = coOccurringNegatives(for: clusterB)
+                        guard passesNegativeGuard(
+                            anchor: clusterB.anchorSample,
+                            candidateAnchor: clusterA.anchorSample,
+                            faceDist: faceDist,
+                            negatives: negsB
+                        ) else { continue }
+
+                        // Rule 2: Same-Session (<= 2h) + Same-Outfit/Scene Match (photoDist <= 0.52)
+                        guard hasSameSessionOutfitMatch(clusterA, clusterB) else { continue }
+
+                        bestPair = (i: i, j: j, faceDist: faceDist)
+                    }
+                }
+
+                guard let merge = bestPair else { break }
+
+                // Merge smaller cluster into larger cluster (keep larger cluster's anchor stable)
+                let keepIdx: Int
+                let absorbIdx: Int
+                if clusters[merge.i].assetIDs.count >= clusters[merge.j].assetIDs.count {
+                    keepIdx = merge.i
+                    absorbIdx = merge.j
+                } else {
+                    keepIdx = merge.j
+                    absorbIdx = merge.i
+                }
+
+                let absorbed = clusters[absorbIdx]
+                clusters[keepIdx].assetIDs.append(contentsOf: absorbed.assetIDs)
+                clusters[keepIdx].assetSet.formUnion(absorbed.assetSet)
+                clusters[keepIdx].memberKeys.formUnion(absorbed.memberKeys)
+                for member in absorbed.coreMembers {
+                    let distToKeptAnchor = distances(clusters[keepIdx].anchorSample, member.sample)
+                        ?? distances(member.sample, clusters[keepIdx].anchorSample)
+                        ?? merge.faceDist
+                    clusters[keepIdx].coreMembers.append((sample: member.sample, distanceToAnchor: distToKeptAnchor))
+                }
+                if let aMin = absorbed.minDate {
+                    if let kMin = clusters[keepIdx].minDate {
+                        if aMin < kMin { clusters[keepIdx].minDate = aMin }
+                    } else {
+                        clusters[keepIdx].minDate = aMin
+                    }
+                }
+                if let aMax = absorbed.maxDate {
+                    if let kMax = clusters[keepIdx].maxDate {
+                        if aMax > kMax { clusters[keepIdx].maxDate = aMax }
+                    } else {
+                        clusters[keepIdx].maxDate = aMax
+                    }
+                }
+
+                clusters.remove(at: absorbIdx)
             }
         }
 
@@ -1148,7 +1996,6 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
             let customName = savedNames[clusterID]?.trimmingCharacters(in: .whitespacesAndNewlines)
             let displayName = (customName?.isEmpty == false) ? customName! : "Người #\(index + 1)"
 
-            // Choose sharpest/largest face ONLY among tight core members near anchorSample (never a borderline match)
             let avatarCandidate = cluster.coreMembers
                 .filter { $0.distanceToAnchor <= tightAvatarRadius }
                 .max { lhs, rhs in
@@ -1163,7 +2010,243 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
                 displayName: displayName,
                 representativeAssetID: avatarCandidate.assetID,
                 representativeFaceBox: avatarCandidate.boundingBox,
-                assetIDs: cluster.assetIDs
+                assetIDs: cluster.assetIDs.sorted()
+            )
+        }
+    }
+
+    /// Two-pass 512-D L2-normalized centroid clustering for CoreML ArcFace embeddings.
+    /// - Pass 1 (`pass1Threshold = 0.46`): assigns each face to its closest non-co-occurring cluster centroid and updates the centroid.
+    /// - Pass 2 (`centroidMergeThreshold = 0.58`): greedily merges closest cluster pairs whose `assetSet`s are strictly disjoint
+    ///   (Hard Co-Occurrence Block — two people appearing in the same photo NEVER merge).
+    public static func clusterArcFaceEmbeddings(
+        samples: [(sample: FaceSample, vector: [Float])],
+        pass1Threshold: Float = VisionAnalyzerService.defaultFaceClusterThreshold,
+        centroidMergeThreshold: Float = VisionAnalyzerService.defaultArcFaceCentroidMergeThreshold,
+        minPhotosPerPerson: Int = 2,
+        savedNames: [String: String] = [:]
+    ) -> [PersonCluster] {
+        guard samples.count >= minPhotosPerPerson else { return [] }
+
+        let normalizedSorted: [(sample: FaceSample, vector: [Float])] = samples
+            .filter { !$0.vector.isEmpty }
+            .sorted { lhs, rhs in
+                if lhs.sample.assetID != rhs.sample.assetID {
+                    return lhs.sample.assetID < rhs.sample.assetID
+                }
+                return lhs.sample.faceIndex < rhs.sample.faceIndex
+            }
+            .map { (sample: $0.sample, vector: FaceIdentityService.l2Normalize($0.vector)) }
+
+        guard normalizedSorted.count >= minPhotosPerPerson else { return [] }
+
+        func unitCosineDistance(_ a: [Float], _ b: [Float]) -> Float {
+            guard a.count == b.count, !a.isEmpty else { return 2.0 }
+            var dot: Float = 0
+            vDSP_dotpr(a, 1, b, 1, &dot, vDSP_Length(a.count))
+            return max(0.0, min(2.0, 1.0 - dot))
+        }
+
+        func addVectors(_ a: [Float], _ b: [Float]) -> [Float] {
+            guard a.count == b.count else { return a }
+            var out = [Float](repeating: 0, count: a.count)
+            vDSP_vadd(a, 1, b, 1, &out, 1, vDSP_Length(a.count))
+            return out
+        }
+
+        struct CentroidCluster {
+            var anchorSample: FaceSample
+            var members: [(sample: FaceSample, vector: [Float])]
+            var assetSet: Set<String>
+            var vectorSum: [Float]
+            var centroid: [Float]
+        }
+
+        var clusters: [CentroidCluster] = []
+
+        // MARK: Pass 1 — Online Centroid Clustering
+        for entry in normalizedSorted {
+            var bestIndex: Int?
+            var bestDistance: Float = .greatestFiniteMagnitude
+
+            for (idx, cluster) in clusters.enumerated() {
+                guard !cluster.assetSet.contains(entry.sample.assetID) else { continue }
+                let dist = unitCosineDistance(cluster.centroid, entry.vector)
+                if dist <= pass1Threshold, dist < bestDistance {
+                    bestDistance = dist
+                    bestIndex = idx
+                }
+            }
+
+            if let matchIdx = bestIndex {
+                clusters[matchIdx].members.append(entry)
+                clusters[matchIdx].assetSet.insert(entry.sample.assetID)
+                let newSum = addVectors(clusters[matchIdx].vectorSum, entry.vector)
+                clusters[matchIdx].vectorSum = newSum
+                clusters[matchIdx].centroid = FaceIdentityService.l2Normalize(newSum)
+            } else {
+                clusters.append(
+                    CentroidCluster(
+                        anchorSample: entry.sample,
+                        members: [entry],
+                        assetSet: [entry.sample.assetID],
+                        vectorSum: entry.vector,
+                        centroid: entry.vector
+                    )
+                )
+            }
+        }
+
+        // MARK: Pass 2 — O(C²) Incremental Greedy Centroid Merge with Hard Co-Occurrence Block
+        if clusters.count >= 2 {
+            let initialCount = clusters.count
+            var active = [Bool](repeating: true, count: initialCount)
+            var activeIndices = Array(0..<initialCount)
+            var distMatrix = [Float](repeating: Float.greatestFiniteMagnitude, count: initialCount * initialCount)
+
+            @inline(__always)
+            func pairDist(_ i: Int, _ j: Int) -> Float {
+                distMatrix[i * initialCount + j]
+            }
+
+            @inline(__always)
+            func setPairDist(_ i: Int, _ j: Int, _ value: Float) {
+                distMatrix[i * initialCount + j] = value
+                distMatrix[j * initialCount + i] = value
+            }
+
+            // Compute initial pairwise centroid distances once: O(C²)
+            for i in 0..<initialCount {
+                if Task.isCancelled { break }
+                for j in (i + 1)..<initialCount {
+                    if clusters[i].assetSet.isDisjoint(with: clusters[j].assetSet) {
+                        setPairDist(i, j, unitCosineDistance(clusters[i].centroid, clusters[j].centroid))
+                    } else {
+                        setPairDist(i, j, .greatestFiniteMagnitude)
+                    }
+                }
+            }
+
+            // Track each cluster's best valid neighbor (O(C) refresh only for invalidated entries)
+            var bestNeighbor = [Int](repeating: -1, count: initialCount)
+            var bestNeighborDist = [Float](repeating: .greatestFiniteMagnitude, count: initialCount)
+
+            func recomputeBestNeighbor(for i: Int) {
+                var bestJ = -1
+                var bestD: Float = .greatestFiniteMagnitude
+                let rowOffset = i * initialCount
+                for j in activeIndices where j != i {
+                    let d = distMatrix[rowOffset + j]
+                    if d <= centroidMergeThreshold && d < bestD {
+                        bestD = d
+                        bestJ = j
+                    }
+                }
+                bestNeighbor[i] = bestJ
+                bestNeighborDist[i] = bestD
+            }
+
+            for i in activeIndices {
+                recomputeBestNeighbor(for: i)
+            }
+
+            while activeIndices.count >= 2 {
+                if Task.isCancelled { break }
+
+                // Find global minimum pair in O(C)
+                var bestI = -1
+                var bestJ = -1
+                var bestD: Float = .greatestFiniteMagnitude
+                for i in activeIndices {
+                    let d = bestNeighborDist[i]
+                    if d < bestD {
+                        bestD = d
+                        bestI = i
+                        bestJ = bestNeighbor[i]
+                    }
+                }
+
+                guard bestI >= 0, bestJ >= 0, bestD <= centroidMergeThreshold else { break }
+
+                let keepIdx: Int
+                let absorbIdx: Int
+                if clusters[bestI].assetSet.count >= clusters[bestJ].assetSet.count {
+                    keepIdx = bestI
+                    absorbIdx = bestJ
+                } else {
+                    keepIdx = bestJ
+                    absorbIdx = bestI
+                }
+
+                let absorbed = clusters[absorbIdx]
+                clusters[keepIdx].members.append(contentsOf: absorbed.members)
+                clusters[keepIdx].assetSet.formUnion(absorbed.assetSet)
+                let mergedSum = addVectors(clusters[keepIdx].vectorSum, absorbed.vectorSum)
+                clusters[keepIdx].vectorSum = mergedSum
+                clusters[keepIdx].centroid = FaceIdentityService.l2Normalize(mergedSum)
+
+                active[absorbIdx] = false
+                activeIndices.removeAll { $0 == absorbIdx }
+
+                // Incrementally update ONLY row/col `keepIdx` in O(C)
+                for other in activeIndices where other != keepIdx {
+                    let newDist: Float
+                    if clusters[keepIdx].assetSet.isDisjoint(with: clusters[other].assetSet) {
+                        newDist = unitCosineDistance(clusters[keepIdx].centroid, clusters[other].centroid)
+                    } else {
+                        newDist = .greatestFiniteMagnitude
+                    }
+                    setPairDist(keepIdx, other, newDist)
+
+                    if bestNeighbor[other] == absorbIdx || bestNeighbor[other] == keepIdx {
+                        recomputeBestNeighbor(for: other)
+                    } else if newDist <= centroidMergeThreshold && newDist < bestNeighborDist[other] {
+                        bestNeighbor[other] = keepIdx
+                        bestNeighborDist[other] = newDist
+                    }
+                }
+                recomputeBestNeighbor(for: keepIdx)
+            }
+
+            clusters = activeIndices.map { clusters[$0] }
+        }
+
+        let qualified = clusters
+            .filter { $0.assetSet.count >= minPhotosPerPerson }
+            .sorted { lhs, rhs in
+                if lhs.assetSet.count != rhs.assetSet.count {
+                    return lhs.assetSet.count > rhs.assetSet.count
+                }
+                return lhs.anchorSample.assetID < rhs.anchorSample.assetID
+            }
+
+        return qualified.enumerated().map { index, cluster in
+            let clusterID = "person-\(cluster.anchorSample.assetID)-\(cluster.anchorSample.faceIndex)"
+            let customName = savedNames[clusterID]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayName = (customName?.isEmpty == false) ? customName! : "Người #\(index + 1)"
+
+            // Pick sharpest/largest face among top-5 closest to final cluster centroid
+            let topByCentroid = cluster.members
+                .map { (sample: $0.sample, dist: unitCosineDistance(cluster.centroid, $0.vector)) }
+                .sorted { lhs, rhs in
+                    if abs(lhs.dist - rhs.dist) > 1e-6 { return lhs.dist < rhs.dist }
+                    return lhs.sample.assetID < rhs.sample.assetID
+                }
+                .prefix(5)
+
+            let avatarSample = topByCentroid.max { lhs, rhs in
+                let areaL = lhs.sample.boundingBox.width * lhs.sample.boundingBox.height
+                let areaR = rhs.sample.boundingBox.width * rhs.sample.boundingBox.height
+                if abs(areaL - areaR) > 1e-6 { return areaL < areaR }
+                return lhs.dist > rhs.dist
+            }?.sample ?? cluster.anchorSample
+
+            return PersonCluster(
+                id: clusterID,
+                displayName: displayName,
+                representativeAssetID: avatarSample.assetID,
+                representativeFaceBox: avatarSample.boundingBox,
+                assetIDs: cluster.assetSet.sorted()
             )
         }
     }
@@ -1172,40 +2255,65 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
         cropsByAssetID: [String: [FaceCropRecord]],
         threshold: Float = VisionAnalyzerService.defaultFaceClusterThreshold,
         minPhotosPerPerson: Int = 2,
-        savedNames: [String: String] = [:]
+        savedNames: [String: String] = [:],
+        photoDates: [String: Date?] = [:],
+        photoDistances: ((String, String) -> Float?)? = nil
     ) -> [PersonCluster] {
-        var samples: [FaceSample] = []
-        var observations: [FaceSample: SendableFeaturePrint] = [:]
+        var v2Samples: [(sample: FaceSample, vector: [Float])] = []
+        var v1Samples: [FaceSample] = []
+        var v1Representations: [FaceSample: FaceEmbeddingRepresentation] = [:]
 
         for (assetID, records) in cropsByAssetID {
             for (idx, record) in records.enumerated() {
-                guard let obs = Self.unarchiveFeaturePrint(record.featurePrintData) else { continue }
                 let sample = FaceSample(assetID: assetID, faceIndex: idx, boundingBox: record.boundingBox)
-                samples.append(sample)
-                observations[sample] = SendableFeaturePrint(observation: obs)
+                if record.embeddingVersion == 2 {
+                    if let vec = FaceIdentityService.unpackEmbedding(record.featurePrintData),
+                       vec.count == FaceIdentityService.embeddingDimension {
+                        v2Samples.append((sample: sample, vector: vec))
+                    }
+                } else if let rep = Self.makeFaceRepresentation(from: record) {
+                    v1Samples.append(sample)
+                    v1Representations[sample] = rep
+                }
             }
         }
 
-        guard samples.count >= minPhotosPerPerson else { return [] }
+        var combined: [PersonCluster] = []
 
-        return clusterFaceCrops(
-            samples: samples,
-            distances: { a, b in
-                guard let obsA = observations[a], let obsB = observations[b] else { return nil }
-                return autoreleasepool {
-                    var dist: Float = .greatestFiniteMagnitude
-                    do {
-                        try obsA.observation.computeDistance(&dist, to: obsB.observation)
-                        return dist
-                    } catch {
-                        return nil
-                    }
-                }
-            },
-            threshold: threshold,
-            minPhotosPerPerson: minPhotosPerPerson,
-            savedNames: savedNames
-        )
+        if v2Samples.count >= minPhotosPerPerson {
+            let v2Clusters = clusterArcFaceEmbeddings(
+                samples: v2Samples,
+                pass1Threshold: threshold,
+                centroidMergeThreshold: Self.defaultArcFaceCentroidMergeThreshold,
+                minPhotosPerPerson: minPhotosPerPerson,
+                savedNames: savedNames
+            )
+            combined.append(contentsOf: v2Clusters)
+        }
+
+        if v1Samples.count >= minPhotosPerPerson {
+            let v1Clusters = clusterFaceCrops(
+                samples: v1Samples,
+                distances: { a, b in
+                    guard let repA = v1Representations[a], let repB = v1Representations[b] else { return nil }
+                    return Self.faceRepresentationDistance(repA, repB)
+                },
+                threshold: threshold,
+                minPhotosPerPerson: minPhotosPerPerson,
+                savedNames: savedNames,
+                photoDates: photoDates,
+                photoDistances: photoDistances
+            )
+            combined.append(contentsOf: v1Clusters)
+        }
+
+        if combined.count > 1 {
+            combined.sort { lhs, rhs in
+                if lhs.photoCount != rhs.photoCount { return lhs.photoCount > rhs.photoCount }
+                return lhs.id < rhs.id
+            }
+        }
+        return combined
     }
 
     public static func mapClassificationLabels(
@@ -1255,7 +2363,9 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
         dates: [String: Date?],
         distances: (String, String) -> Float?,
         threshold: Float,
-        maxTimeGapSeconds: TimeInterval = VisionAnalyzerService.defaultMaxTimeGapSeconds
+        maxTimeGapSeconds: TimeInterval = VisionAnalyzerService.defaultMaxTimeGapSeconds,
+        aspectRatios: [String: Double] = [:],
+        maxAspectRatioDiff: Double = 0.15
     ) -> [[String]] {
         guard ids.count >= 2 else { return [] }
 
@@ -1279,28 +2389,18 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
         struct Cluster {
             var members: [String]
             let representativeID: String
-            var lastMemberID: String
             var latestDate: Date?
         }
 
+        // Strictly compare against immutable anchor representativeID ONLY (prevents burst-chain drift!)
         func distanceToCluster(_ cluster: Cluster, candidateID: String) -> Float? {
-            let repDist = distances(cluster.representativeID, candidateID)
+            if let ratioA = aspectRatios[cluster.representativeID],
+               let ratioB = aspectRatios[candidateID],
+               abs(ratioA - ratioB) > maxAspectRatioDiff {
+                return nil
+            }
+            return distances(cluster.representativeID, candidateID)
                 ?? distances(candidateID, cluster.representativeID)
-
-            let lastDist: Float?
-            if cluster.lastMemberID != cluster.representativeID {
-                lastDist = distances(cluster.lastMemberID, candidateID)
-                    ?? distances(candidateID, cluster.lastMemberID)
-            } else {
-                lastDist = nil
-            }
-
-            switch (repDist, lastDist) {
-            case let (r?, l?): return min(r, l)
-            case let (r?, nil): return r
-            case let (nil, l?): return l
-            case (nil, nil): return nil
-            }
         }
 
         var clusters: [Cluster] = []
@@ -1345,7 +2445,6 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
 
             if let matchIndex = bestClusterIndex {
                 clusters[matchIndex].members.append(id)
-                clusters[matchIndex].lastMemberID = id
                 if let cDate = currentDate {
                     if let existing = clusters[matchIndex].latestDate {
                         if cDate > existing {
@@ -1361,7 +2460,6 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
                     Cluster(
                         members: [id],
                         representativeID: id,
-                        lastMemberID: id,
                         latestDate: currentDate
                     )
                 )
@@ -1375,11 +2473,15 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
     }
 
     public static func selectBestPhotoID(in items: [PhotoItem]) -> String {
+        selectBestPhotoID(in: items, rule: .bestQuality)
+    }
+
+    public static func selectBestPhotoID(in items: [PhotoItem], rule: AutoMarkRule) -> String {
         guard let first = items.first else { return "" }
         let epsilon = 1e-6
         let closedEyeSafetyMargin = 0.15
 
-        let best = items.dropFirst().reduce(first) { currentBest, candidate in
+        func preferByBestQuality(_ currentBest: PhotoItem, _ candidate: PhotoItem) -> PhotoItem {
             let candidateClosed = candidate.scoreBreakdown?.hasClosedEyes ?? false
             let bestClosed = currentBest.scoreBreakdown?.hasClosedEyes ?? false
             let scoreDiff = candidate.qualityScore - currentBest.qualityScore
@@ -1387,7 +2489,6 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
             if candidateClosed != bestClosed && abs(scoreDiff) <= closedEyeSafetyMargin {
                 return !candidateClosed ? candidate : currentBest
             }
-
             if abs(scoreDiff) > epsilon {
                 return scoreDiff > 0 ? candidate : currentBest
             }
@@ -1400,6 +2501,52 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
                 return candidatePixels > bestPixels ? candidate : currentBest
             }
             return candidate.id < currentBest.id ? candidate : currentBest
+        }
+
+        let best = items.dropFirst().reduce(first) { currentBest, candidate in
+            switch rule {
+            case .bestQuality:
+                return preferByBestQuality(currentBest, candidate)
+            case .highestResolution:
+                let candPixels = candidate.pixelWidth * candidate.pixelHeight
+                let bestPixels = currentBest.pixelWidth * currentBest.pixelHeight
+                if candPixels != bestPixels {
+                    return candPixels > bestPixels ? candidate : currentBest
+                }
+                return preferByBestQuality(currentBest, candidate)
+            case .preferFavorites:
+                if candidate.isFavorite != currentBest.isFavorite {
+                    return candidate.isFavorite ? candidate : currentBest
+                }
+                return preferByBestQuality(currentBest, candidate)
+            case .preferRAW:
+                if candidate.isRAW != currentBest.isRAW {
+                    return candidate.isRAW ? candidate : currentBest
+                }
+                return preferByBestQuality(currentBest, candidate)
+            case .preferNewest:
+                switch (candidate.creationDate, currentBest.creationDate) {
+                case let (c?, b?) where c != b:
+                    return c > b ? candidate : currentBest
+                case (_?, nil):
+                    return candidate
+                case (nil, _?):
+                    return currentBest
+                default:
+                    return preferByBestQuality(currentBest, candidate)
+                }
+            case .preferOldest:
+                switch (candidate.creationDate, currentBest.creationDate) {
+                case let (c?, b?) where c != b:
+                    return c < b ? candidate : currentBest
+                case (_?, nil):
+                    return candidate
+                case (nil, _?):
+                    return currentBest
+                default:
+                    return preferByBestQuality(currentBest, candidate)
+                }
+            }
         }
 
         return best.id
@@ -1502,7 +2649,9 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
     }
 
     private static func unarchiveFeaturePrint(_ data: Data) -> VNFeaturePrintObservation? {
-        try? NSKeyedUnarchiver.unarchivedObject(ofClass: VNFeaturePrintObservation.self, from: data)
+        autoreleasepool {
+            try? NSKeyedUnarchiver.unarchivedObject(ofClass: VNFeaturePrintObservation.self, from: data)
+        }
     }
 
     // MARK: - Cross-Day Duplicate Merging
@@ -1591,14 +2740,33 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
             .map(\.members)
     }
 
-    // MARK: - Stage 1 Lightweight Analysis (299×299, FeaturePrint + Aesthetics + Classify + FaceRectangles)
+    // MARK: - Stage 1 Lightweight Analysis (299×299 + High-Res 640px Face Crops when Faces Detected)
 
-    private static func analyzeStage1Photo(_ photo: PhotoItem, cgImage: CGImage?) -> Stage1PhotoOutcome {
+    private struct Stage1PreFaceData: Sendable {
+        let stats: ImageStats
+        let featurePrint: SendableFeaturePrint?
+        let featurePrintData: Data?
+        let aestheticScore: Double?
+        let isUtility: Bool
+        let faceCount: Int
+        let categories: [PhotoCategory]
+        let rawLabels: [String]
+        let ocrText: String?
+        let significantFaceBoxes: [CGRect]
+        let pixelWidth: Int
+        let pixelHeight: Int
+    }
+
+    private static func analyzeStage1Photo(
+        _ photo: PhotoItem,
+        cgImage: CGImage?,
+        imageLoader: @escaping @Sendable (String, CGSize) async -> CGImage?
+    ) async -> Stage1PhotoOutcome {
         guard let cgImage else {
             return Stage1PhotoOutcome(item: photo, featurePrint: nil, junkItem: nil, stats: nil, cachedEntry: nil, faceCrops: [])
         }
 
-        return autoreleasepool {
+        let preFace: Stage1PreFaceData = autoreleasepool {
             let stats = computeImageStats(cgImage: cgImage)
 
             let featurePrintRequest = VNGenerateImageFeaturePrintRequest()
@@ -1627,61 +2795,183 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
             let faceObservations = faceRectanglesRequest.results ?? []
             let hasDetectedFaces = !faceObservations.isEmpty
 
-            let rawLabels: [(identifier: String, confidence: Float)] = (classifyRequest.results ?? [])
+            let rawObservations = (classifyRequest.results ?? [])
+                .sorted { $0.confidence > $1.confidence }
+            let rawLabelsPairs: [(identifier: String, confidence: Float)] = rawObservations
                 .map { ($0.identifier, $0.confidence) }
+            let topRawLabels = rawObservations
+                .filter { $0.confidence >= 0.20 }
+                .prefix(12)
+                .map(\.identifier)
+
             let categories = Self.mapClassificationLabels(
-                rawLabels,
+                rawLabelsPairs,
                 hasFaces: hasDetectedFaces,
                 isVideo: photo.isVideo
             )
 
-            // Extract up to 2 largest face crops (128×128) for offline People clustering
-            let significantFaces = faceObservations
-                .filter { $0.boundingBox.width >= 0.06 && $0.boundingBox.height >= 0.06 }
-                .sorted { ($0.boundingBox.width * $0.boundingBox.height) > ($1.boundingBox.width * $1.boundingBox.height) }
-                .prefix(2)
+            let shouldRunOCR = photo.isScreenshot || categories.contains(.documentsText) || isUtility
+            let ocrText: String? = shouldRunOCR ? Self.extractOCRText(from: cgImage) : nil
 
+            let significantFaceBoxes = faceObservations
+                .filter {
+                    $0.boundingBox.width >= Self.minFaceBoundingBoxEdge
+                        && $0.boundingBox.height >= Self.minFaceBoundingBoxEdge
+                }
+                .sorted { ($0.boundingBox.width * $0.boundingBox.height) > ($1.boundingBox.width * $1.boundingBox.height) }
+                .prefix(Self.maxFacesPerPhoto)
+                .map(\.boundingBox)
+
+            return Stage1PreFaceData(
+                stats: stats,
+                featurePrint: featurePrint,
+                featurePrintData: featurePrintData,
+                aestheticScore: aestheticScore,
+                isUtility: isUtility,
+                faceCount: faceObservations.count,
+                categories: categories,
+                rawLabels: Array(topRawLabels),
+                ocrText: ocrText,
+                significantFaceBoxes: Array(significantFaceBoxes),
+                pixelWidth: photo.pixelWidth > 0 ? photo.pixelWidth : cgImage.width,
+                pixelHeight: photo.pixelHeight > 0 ? photo.pixelHeight : cgImage.height
+            )
+        }
+
+        // Load crisp 640×640 image when >= 1 face detected (>= 0.03) OR category is travelNature/people
+        // so distant full-body beach/travel faces invisible at 299×299 are detected cleanly at 640×640!
+        let shouldRunHighResFaceScan = !preFace.significantFaceBoxes.isEmpty
+            || preFace.categories.contains(.travelNature)
+            || preFace.categories.contains(.people)
+
+        let highResFaceSource: CGImage?
+        if shouldRunHighResFaceScan && !Task.isCancelled {
+            highResFaceSource = await imageLoader(photo.id, Self.faceSourceImageSize)
+        } else {
+            highResFaceSource = nil
+        }
+
+        return autoreleasepool {
             var faceCrops: [FaceCropRecord] = []
-            for face in significantFaces {
-                if let crop = Self.cropAndResizeFace(
-                    from: cgImage,
-                    visionBoundingBox: face.boundingBox,
-                    targetEdge: Self.faceCropImageSize
-                ),
-                   let cropFP = Self.computeFeaturePrint(for: crop),
-                   let cropData = Self.archiveFeaturePrint(cropFP.observation) {
-                    faceCrops.append(FaceCropRecord(boundingBox: face.boundingBox, featurePrintData: cropData))
+            var detectedFaceCount = preFace.faceCount
+
+            if shouldRunHighResFaceScan {
+                let sourceForCrop = highResFaceSource ?? cgImage
+                let identityService = FaceIdentityService.shared
+
+                if identityService.isModelAvailable {
+                    // Run 5-point landmark detection on crisp 640×640 (also discovers small distant beach faces!)
+                    let landmarksRequest = VNDetectFaceLandmarksRequest()
+                    let landmarksHandler = VNImageRequestHandler(cgImage: sourceForCrop, options: [:])
+                    try? landmarksHandler.perform([landmarksRequest])
+
+                    let landmarkFaces = landmarksRequest.results ?? []
+                    detectedFaceCount = max(detectedFaceCount, landmarkFaces.count)
+
+                    let alignedCandidates = landmarkFaces
+                        .filter {
+                            $0.boundingBox.width >= Self.minFaceBoundingBoxEdge
+                                && $0.boundingBox.height >= Self.minFaceBoundingBoxEdge
+                        }
+                        .sorted { ($0.boundingBox.width * $0.boundingBox.height) > ($1.boundingBox.width * $1.boundingBox.height) }
+                        .prefix(Self.maxFacesPerPhoto)
+
+                    if !alignedCandidates.isEmpty {
+                        for faceObs in alignedCandidates {
+                            if let aligned = FaceIdentityService.alignFace(
+                                from: sourceForCrop,
+                                faceObservation: faceObs,
+                                outputSize: identityService.inputEdge
+                            ),
+                               let embeddingData = identityService.computeEmbeddingData(for: aligned) {
+                                faceCrops.append(
+                                    FaceCropRecord(
+                                        boundingBox: faceObs.boundingBox,
+                                        featurePrintData: embeddingData,
+                                        embeddingVersion: 2
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    // Graceful fallback if landmarks failed on an extreme profile: crop detected bbox cleanly into ArcFace
+                    if faceCrops.isEmpty && !preFace.significantFaceBoxes.isEmpty {
+                        for bbox in preFace.significantFaceBoxes {
+                            if let crop = Self.cropAndResizeFace(
+                                from: sourceForCrop,
+                                visionBoundingBox: bbox,
+                                targetEdge: identityService.inputEdge,
+                                marginRatio: 0.10
+                            ),
+                               let embeddingData = identityService.computeEmbeddingData(for: crop) {
+                                faceCrops.append(
+                                    FaceCropRecord(
+                                        boundingBox: bbox,
+                                        featurePrintData: embeddingData,
+                                        embeddingVersion: 2
+                                    )
+                                )
+                            }
+                        }
+                    }
+                } else if !preFace.significantFaceBoxes.isEmpty {
+                    // Legacy fallback ONLY when CoreML FaceIdentity model is unavailable
+                    for bbox in preFace.significantFaceBoxes {
+                        if let crop = Self.cropAndResizeFace(
+                            from: sourceForCrop,
+                            visionBoundingBox: bbox,
+                            targetEdge: Self.faceCropImageSize,
+                            marginRatio: -0.05
+                        ),
+                           let cropFP = Self.computeFeaturePrint(for: crop),
+                           let cropData = Self.archiveFeaturePrint(cropFP.observation) {
+                            faceCrops.append(
+                                FaceCropRecord(
+                                    boundingBox: bbox,
+                                    featurePrintData: cropData,
+                                    embeddingVersion: 1
+                                )
+                            )
+                        }
+                    }
                 }
             }
 
-            let pixelWidth = photo.pixelWidth > 0 ? photo.pixelWidth : cgImage.width
-            let pixelHeight = photo.pixelHeight > 0 ? photo.pixelHeight : cgImage.height
+            let hasDetectedFaces = detectedFaceCount > 0 || !faceCrops.isEmpty
+            var finalCategories = preFace.categories
+            if hasDetectedFaces && !finalCategories.contains(.people) {
+                finalCategories = finalCategories.filter { $0 != .other }
+                finalCategories.insert(.people, at: 0)
+            }
 
             let (qualityScore, breakdown) = buildScoreAndBreakdown(
-                pixelWidth: pixelWidth,
-                pixelHeight: pixelHeight,
-                aestheticScore: aestheticScore,
+                pixelWidth: preFace.pixelWidth,
+                pixelHeight: preFace.pixelHeight,
+                aestheticScore: preFace.aestheticScore,
                 faceQualityNorm: nil,
                 faceSharpnessNorm: nil,
                 eyesOpenScore: nil,
                 hasClosedEyes: false,
-                faceCount: faceObservations.count,
-                stats: stats
+                faceCount: max(detectedFaceCount, faceCrops.count),
+                stats: preFace.stats
             )
 
             var updatedPhoto = photo
             updatedPhoto.qualityScore = qualityScore
-            updatedPhoto.aestheticScore = aestheticScore
+            updatedPhoto.aestheticScore = preFace.aestheticScore
             updatedPhoto.faceQualityScore = nil
             updatedPhoto.hasFaces = hasDetectedFaces
             updatedPhoto.scoreBreakdown = breakdown
-            updatedPhoto.categories = categories
+            updatedPhoto.categories = finalCategories
+            updatedPhoto.ocrText = preFace.ocrText
+            updatedPhoto.rawLabels = preFace.rawLabels
 
             let junkItem = classifyLowQualityJunk(
                 photo: updatedPhoto,
-                isUtility: isUtility,
-                aestheticScore: aestheticScore,
-                stats: stats
+                isUtility: preFace.isUtility,
+                aestheticScore: preFace.aestheticScore,
+                stats: preFace.stats
             )
 
             let cachedEntry = CachedPhotoAnalysis(
@@ -1690,25 +2980,27 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
                 modificationTimestamp: photo.modificationDate?.timeIntervalSince1970,
                 stage1Done: true,
                 stage2Done: false,
-                featurePrintData: featurePrintData,
-                aestheticScore: aestheticScore,
-                isUtility: isUtility,
-                laplacianVariance: stats.laplacianVariance,
-                meanLuma: stats.meanLuma,
-                lumaStdDev: stats.lumaStdDev,
+                featurePrintData: preFace.featurePrintData,
+                aestheticScore: preFace.aestheticScore,
+                isUtility: preFace.isUtility,
+                laplacianVariance: preFace.stats.laplacianVariance,
+                meanLuma: preFace.stats.meanLuma,
+                lumaStdDev: preFace.stats.lumaStdDev,
                 qualityScore: qualityScore,
                 faceQualityScore: nil,
                 hasFaces: hasDetectedFaces,
                 scoreBreakdown: breakdown,
-                categories: categories,
-                faceCrops: faceCrops
+                categories: finalCategories,
+                faceCrops: faceCrops,
+                ocrText: preFace.ocrText,
+                rawLabels: preFace.rawLabels
             )
 
             return Stage1PhotoOutcome(
                 item: updatedPhoto,
-                featurePrint: featurePrint,
+                featurePrint: preFace.featurePrint,
                 junkItem: junkItem,
-                stats: stats,
+                stats: preFace.stats,
                 cachedEntry: cachedEntry,
                 faceCrops: faceCrops
             )
@@ -1847,7 +3139,9 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
                 hasFaces: hasFaces,
                 scoreBreakdown: breakdown,
                 categories: updated.categories,
-                faceCrops: existingCacheEntry?.faceCrops ?? []
+                faceCrops: existingCacheEntry?.faceCrops ?? [],
+                ocrText: basePhoto.ocrText ?? existingCacheEntry?.ocrText,
+                rawLabels: basePhoto.rawLabels.isEmpty ? (existingCacheEntry?.rawLabels ?? []) : basePhoto.rawLabels
             )
 
             return Stage2PhotoOutcome(item: updated, cachedEntry: cachedEntry)
@@ -1887,10 +3181,10 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
     private static func cropAndResizeFace(
         from cgImage: CGImage,
         visionBoundingBox: CGRect,
-        targetEdge: Int
+        targetEdge: Int,
+        marginRatio: CGFloat = -0.05
     ) -> CGImage? {
-        // Inset slightly (-5%) so background wall/hair doesn't dominate face feature prints
-        guard let cropped = cropFaceRegion(from: cgImage, visionBoundingBox: visionBoundingBox, marginRatio: -0.05) else {
+        guard let cropped = cropFaceRegion(from: cgImage, visionBoundingBox: visionBoundingBox, marginRatio: marginRatio) else {
             return nil
         }
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),

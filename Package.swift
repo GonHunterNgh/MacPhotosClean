@@ -32,6 +32,8 @@ let package = Package(
                 .linkedFramework("UniformTypeIdentifiers"),
                 .linkedFramework("ImageIO"),
                 .linkedFramework("AVFoundation"),
+                .linkedFramework("CoreML"),
+                .linkedFramework("Accelerate"),
                 .linkedLibrary("sqlite3")
             ]
         ),

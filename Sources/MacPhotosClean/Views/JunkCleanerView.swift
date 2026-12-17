@@ -7,7 +7,7 @@ public struct JunkCleanerView: View {
 
     @State private var showDeleteConfirm = false
     @State private var showEmptyAlbumsConfirm = false
-    @State private var keyMonitor: Any?
+    @State private var keyMonitor = LocalKeyMonitor()
 
     private let columns = [
         GridItem(.adaptive(minimum: 175, maximum: 210), spacing: DesignTokens.gridSpacing)
@@ -42,8 +42,8 @@ public struct JunkCleanerView: View {
                                 isSelected: viewModel.selectedJunkIDs.contains(item.id),
                                 isFocused: viewModel.focusedJunkID == item.id,
                                 viewModel: viewModel,
-                                onToggle: {
-                                    viewModel.toggleJunkSelection(item.id)
+                                onToggle: { shiftPressed in
+                                    viewModel.handleJunkTileClick(itemID: item.id, shiftPressed: shiftPressed)
                                 },
                                 onPreview: {
                                     viewModel.focusedJunkID = item.id
@@ -56,6 +56,7 @@ public struct JunkCleanerView: View {
                                     viewModel.toggleStoryPick(photoID: item.photo.id)
                                 }
                             )
+                            .equatable()
                         }
                     }
                     .padding(14)
@@ -141,12 +142,25 @@ public struct JunkCleanerView: View {
 
                 Spacer()
 
-                Text("Space hoặc double-click để xem lớn")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Picker("Lọc theo người", selection: $viewModel.junkPeopleFilter) {
+                    ForEach(JunkPeopleFilter.allCases) { option in
+                        Text(option.rawValue).tag(option)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 270)
             }
 
             HStack(spacing: 8) {
+                Button("Chọn tất cả không phải người (\(viewModel.nonPeopleJunkCount))") {
+                    viewModel.selectAllNonPeopleJunk()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(DesignTokens.accent)
+                .controlSize(.small)
+                .disabled(viewModel.nonPeopleJunkCount == 0 || viewModel.isPerformingAction)
+
                 Button("Chọn tất cả") {
                     viewModel.selectAllFilteredJunk()
                 }
@@ -261,12 +275,8 @@ public struct JunkCleanerView: View {
     // MARK: - Space Lightbox Keyboard Monitor
 
     private func installKeyMonitor() {
-        removeKeyMonitor()
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let consumed: Bool = MainActor.assumeIsolated {
-                handleKeyEvent(event)
-            }
-            return consumed ? nil : event
+        keyMonitor.start { event in
+            handleKeyEvent(event)
         }
     }
 
@@ -304,10 +314,7 @@ public struct JunkCleanerView: View {
     }
 
     private func removeKeyMonitor() {
-        if let keyMonitor {
-            NSEvent.removeMonitor(keyMonitor)
-            self.keyMonitor = nil
-        }
+        keyMonitor.stop()
     }
 }
 
@@ -318,7 +325,7 @@ private struct JunkTileView: View, Equatable {
     let isSelected: Bool
     let isFocused: Bool
     let viewModel: AppViewModel
-    let onToggle: () -> Void
+    let onToggle: (Bool) -> Void
     let onPreview: () -> Void
     let onSearchSimilar: () -> Void
     let onTogglePicked: () -> Void
@@ -421,8 +428,12 @@ private struct JunkTileView: View, Equatable {
                 )
         )
         .contentShape(Rectangle())
-        .onTapGesture(count: 2, perform: onPreview)
-        .onTapGesture(count: 1, perform: onToggle)
+        .instantClick(
+            onSingleClick: {
+                onToggle(NSEvent.modifierFlags.contains(.shift))
+            },
+            onDoubleClick: onPreview
+        )
         .contextMenu {
             Button("Xem lớn", action: onPreview)
             if !item.photo.isVideo {

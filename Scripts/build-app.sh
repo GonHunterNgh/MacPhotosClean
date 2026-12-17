@@ -37,6 +37,12 @@ if [[ -f "${ROOT_DIR}/Resources/AppIcon.icns" ]]; then
     cp "${ROOT_DIR}/Resources/AppIcon.icns" "${RESOURCES_DIR}/AppIcon.icns"
 fi
 
+if [[ -d "${ROOT_DIR}/Resources/Models/FaceIdentity.mlmodelc" ]]; then
+    mkdir -p "${RESOURCES_DIR}/Models"
+    rm -rf "${RESOURCES_DIR}/Models/FaceIdentity.mlmodelc"
+    cp -R "${ROOT_DIR}/Resources/Models/FaceIdentity.mlmodelc" "${RESOURCES_DIR}/Models/FaceIdentity.mlmodelc"
+fi
+
 echo "==> Validating Info.plist..."
 plutil -lint "${CONTENTS_DIR}/Info.plist"
 

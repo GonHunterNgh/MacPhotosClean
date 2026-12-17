@@ -93,13 +93,16 @@ public struct StoryPickerView: View {
             // People multi-select row
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Chọn người xuất hiện")
+                    Text(viewModel.t("Chọn người xuất hiện", "Select People"))
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(DesignTokens.primaryText)
                     Text(
                         viewModel.storySelectedPersonIDs.isEmpty
-                            ? "Để trống để lấy toàn thư viện"
-                            : "Đang chọn \(viewModel.storySelectedPersonIDs.count) người"
+                            ? viewModel.t("Để trống để lấy toàn thư viện", "Leave empty for entire library")
+                            : viewModel.t(
+                                "Đang chọn \(viewModel.storySelectedPersonIDs.count) người",
+                                "\(viewModel.storySelectedPersonIDs.count) selected"
+                            )
                     )
                     .font(.caption)
                     .foregroundStyle(DesignTokens.secondaryText)
@@ -108,7 +111,7 @@ public struct StoryPickerView: View {
                     Button {
                         viewModel.openPeopleStudio()
                     } label: {
-                        Text("Chọn People")
+                        Text(viewModel.t("Chọn People", "People Studio"))
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
@@ -116,7 +119,7 @@ public struct StoryPickerView: View {
                             .foregroundStyle(Color.white)
                     }
                     .buttonStyle(.plain)
-                    .help("Mở Studio Chọn People để gom & liên kết thêm khuôn mặt bị hụt")
+                    .help(viewModel.t("Mở Studio Chọn People để gom & liên kết thêm khuôn mặt bị hụt", "Open People Studio to link and refine face groups"))
                 }
                 .frame(width: 175, alignment: .leading)
 
@@ -175,6 +178,11 @@ public struct StoryPickerView: View {
                     .toggleStyle(.checkbox)
                     .font(.callout)
 
+                Toggle("Kèm ảnh toàn thân/cảnh cùng chuyến đi", isOn: $viewModel.storyIncludeSameTripPhotos)
+                    .toggleStyle(.checkbox)
+                    .font(.callout)
+                    .help("Giữ lại cả ảnh chụp xa, chụp sau lưng hoặc toàn thân ở biển/du lịch trong cùng ngày đi chơi với người đã chọn")
+
                 if !viewModel.storySelectedPersonIDs.isEmpty {
                     Button("Bỏ chọn người") {
                         viewModel.storySelectedPersonIDs.removeAll()
@@ -188,7 +196,7 @@ public struct StoryPickerView: View {
                 Button {
                     viewModel.runStoryAutoPick()
                 } label: {
-                    Text("Tự chọn ảnh đẹp")
+                    Text(viewModel.t("Tự chọn ảnh đẹp", "Auto-Pick Best"))
                         .font(.callout.weight(.semibold))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)
@@ -210,7 +218,7 @@ public struct StoryPickerView: View {
     private var timelineHeaderBar: some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 1) {
-                Text("Đã chọn \(viewModel.storyPickedPhotos.count) ảnh theo dòng thời gian")
+                Text("Đã chọn \(viewModel.storyPickedPhotos.count) ảnh · \(viewModel.storyOrderMode.rawValue)")
                     .font(.callout.weight(.semibold))
                     .foregroundStyle(DesignTokens.primaryText)
                     .tabularDigits()
@@ -227,24 +235,57 @@ public struct StoryPickerView: View {
             Spacer()
 
             HStack(spacing: 6) {
-                Text("Tên album Photos:")
+                Picker(
+                    "Thứ tự ảnh",
+                    selection: Binding(
+                        get: { viewModel.storyOrderMode },
+                        set: { viewModel.applyStoryOrder($0) }
+                    )
+                ) {
+                    ForEach(StoryOrderMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 112)
+                .disabled(viewModel.storyPickedPhotos.count < 2 || viewModel.isExportingVideo)
+
+                Button(viewModel.t("Xáo trộn", "Shuffle")) {
+                    viewModel.shuffleStoryPickedPhotos()
+                }
+                .buttonStyle(.bordered)
+                .disabled(viewModel.storyPickedPhotos.count < 2 || viewModel.isExportingVideo)
+                .help(viewModel.t("Xáo trộn ngẫu nhiên thứ tự ảnh (áp dụng cho cả xuất thư mục và video 1080p)", "Shuffle photo order for folder export and 1080p video"))
+            }
+
+            Rectangle()
+                .fill(DesignTokens.hairline)
+                .frame(width: 1, height: 18)
+
+            HStack(spacing: 6) {
+                Text(viewModel.t("Tên album Photos:", "Photos Album:"))
                     .font(.caption)
                     .foregroundStyle(DesignTokens.secondaryText)
                 TextField("Best Moments", text: $viewModel.pickedAlbumName)
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 155)
+                    .frame(width: 145)
+                    .disabled(viewModel.isFolderScope)
                     .onSubmit {
                         viewModel.persistScanPreferences()
                     }
             }
 
-            Button(viewModel.isSyncingStoryAlbum ? "Đang lưu..." : "Lưu vào Album Photos") {
+            Button(
+                viewModel.isSyncingStoryAlbum
+                    ? viewModel.t("Đang lưu...", "Saving...")
+                    : viewModel.t("Lưu vào Album Photos", "Save to Photos Album")
+            ) {
                 Task { await viewModel.syncStoryPickToPhotosAlbum() }
             }
             .buttonStyle(.bordered)
-            .disabled(viewModel.storyPickedPhotos.isEmpty || viewModel.isSyncingStoryAlbum || viewModel.isPerformingAction)
+            .disabled(viewModel.isFolderScope || viewModel.storyPickedPhotos.isEmpty || viewModel.isSyncingStoryAlbum || viewModel.isPerformingAction)
 
-            Button("Xóa danh sách") {
+            Button(viewModel.t("Xóa danh sách", "Clear List")) {
                 viewModel.clearStoryPick()
             }
             .buttonStyle(.bordered)
@@ -425,21 +466,30 @@ public struct StoryPickerView: View {
             }
 
             HStack(spacing: 10) {
-                Text("Xuất ảnh gốc đánh số thứ tự theo ngày chụp hoặc dựng video 1080p offline bằng AVFoundation.")
-                    .font(.caption)
-                    .foregroundStyle(DesignTokens.secondaryText)
-                    .lineLimit(1)
+                Text(
+                    viewModel.t(
+                        "Xuất ảnh gốc đánh số thứ tự theo ngày chụp hoặc dựng video 1080p offline bằng AVFoundation.",
+                        "Export chronologically numbered originals or render an offline 1080p MP4 video via AVFoundation."
+                    )
+                )
+                .font(.caption)
+                .foregroundStyle(DesignTokens.secondaryText)
+                .lineLimit(1)
 
                 Spacer()
 
-                Button(viewModel.isExportingNumberedPhotos ? "Đang xuất thư mục..." : "Xuất thư mục đánh số") {
+                Button(
+                    viewModel.isExportingNumberedPhotos
+                        ? viewModel.t("Đang xuất thư mục...", "Exporting Folder...")
+                        : viewModel.t("Xuất thư mục đánh số", "Export Numbered Folder")
+                ) {
                     chooseFolderAndExportNumbered()
                 }
                 .buttonStyle(.bordered)
                 .disabled(viewModel.storyPickedPhotos.isEmpty || viewModel.isExportingNumberedPhotos || viewModel.isExportingVideo)
 
                 if viewModel.isExportingVideo {
-                    Button("Dừng") {
+                    Button(viewModel.t("Dừng", "Stop")) {
                         viewModel.cancelJourneyVideoExport()
                     }
                     .buttonStyle(.borderedProminent)
@@ -448,7 +498,7 @@ public struct StoryPickerView: View {
                     Button {
                         chooseDestinationAndExportVideo()
                     } label: {
-                        Text("Tạo Video (.mp4 1080p)")
+                        Text(viewModel.t("Tạo Video (.mp4 1080p)", "Create 1080p MP4 Video"))
                             .font(.callout.weight(.semibold))
                             .padding(.horizontal, 14)
                             .padding(.vertical, 6)
@@ -573,8 +623,15 @@ private struct StoryPersonFaceCard: View {
     let onToggle: () -> Void
 
     @State private var faceImage: NSImage?
+    private let thumbSize = CGSize(width: 220, height: 220)
 
     var body: some View {
+        let displayImage = faceImage ?? viewModel.cachedFaceThumbnail(
+            for: cluster.representativeAssetID,
+            faceBox: cluster.representativeFaceBox,
+            targetSize: thumbSize
+        )
+
         Button(action: onToggle) {
             VStack(spacing: 5) {
                 ZStack(alignment: .topTrailing) {
@@ -583,8 +640,8 @@ private struct StoryPersonFaceCard: View {
                             .fill(DesignTokens.cardSurface)
                             .frame(width: 80, height: 80)
 
-                        if let faceImage {
-                            Image(nsImage: faceImage)
+                        if let displayImage {
+                            Image(nsImage: displayImage)
                                 .resizable()
                                 .aspectRatio(contentMode: .fill)
                                 .frame(width: 80, height: 80)
@@ -626,11 +683,23 @@ private struct StoryPersonFaceCard: View {
         }
         .buttonStyle(.plain)
         .task(id: "\(cluster.representativeAssetID)_\(cluster.id)") {
-            faceImage = await viewModel.faceThumbnail(
+            if let cached = viewModel.cachedFaceThumbnail(
                 for: cluster.representativeAssetID,
                 faceBox: cluster.representativeFaceBox,
-                targetSize: CGSize(width: 220, height: 220)
+                targetSize: thumbSize
+            ) {
+                faceImage = cached
+                return
+            }
+            faceImage = nil
+            let loaded = await viewModel.faceThumbnail(
+                for: cluster.representativeAssetID,
+                faceBox: cluster.representativeFaceBox,
+                targetSize: thumbSize
             )
+            if !Task.isCancelled {
+                faceImage = loaded
+            }
         }
     }
 }
@@ -711,9 +780,13 @@ private struct StoryPickedTile: View, Equatable {
                 .stroke(DesignTokens.hairline, lineWidth: 1)
         )
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            viewModel.previewPhoto = photo
-        }
+        .instantClick(
+            restoreSelectionOnDoubleClick: false,
+            onSingleClick: {},
+            onDoubleClick: {
+                viewModel.previewPhoto = photo
+            }
+        )
         .contextMenu {
             Button("Xem lớn") {
                 viewModel.previewPhoto = photo

@@ -5,7 +5,7 @@ import MacPhotosCore
 public struct ContentView: View {
     @Bindable public var viewModel: AppViewModel
     @State private var showClearCacheConfirm = false
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
+    @State private var showSidebar = true
 
     public init(viewModel: AppViewModel) {
         self.viewModel = viewModel
@@ -13,7 +13,7 @@ public struct ContentView: View {
 
     public var body: some View {
         Group {
-            if !viewModel.isAuthorized {
+            if !viewModel.isAuthorized && !viewModel.isFolderScope {
                 permissionGateView
             } else {
                 mainWorkspaceView
@@ -30,25 +30,30 @@ public struct ContentView: View {
             SimilarComparisonSheet(group: group, viewModel: viewModel)
         }
         .alert(
-            "Đã xảy ra lỗi",
+            viewModel.t("Đã xảy ra lỗi", "An Error Occurred"),
             isPresented: Binding(
                 get: { viewModel.errorAlertMessage != nil },
                 set: { if !$0 { viewModel.errorAlertMessage = nil } }
             )
         ) {
-            Button("Đã hiểu", role: .cancel) {
+            Button(viewModel.t("Đã hiểu", "OK"), role: .cancel) {
                 viewModel.errorAlertMessage = nil
             }
         } message: {
             Text(viewModel.errorAlertMessage ?? "")
         }
-        .alert("Xóa bộ nhớ đệm?", isPresented: $showClearCacheConfirm) {
-            Button("Hủy", role: .cancel) {}
-            Button("Xóa cache", role: .destructive) {
+        .alert(viewModel.t("Xóa bộ nhớ đệm?", "Clear Analysis Cache?"), isPresented: $showClearCacheConfirm) {
+            Button(viewModel.t("Hủy", "Cancel"), role: .cancel) {}
+            Button(viewModel.t("Xóa cache", "Clear Cache"), role: .destructive) {
                 Task { await viewModel.clearAnalysisCache() }
             }
         } message: {
-            Text("Xóa bộ nhớ đệm? Lần quét tới sẽ phân tích lại ảnh từ đầu; không ảnh hưởng đến Apple Photos.")
+            Text(
+                viewModel.t(
+                    "Xóa bộ nhớ đệm? Lần quét tới sẽ phân tích lại ảnh từ đầu; không ảnh hưởng đến Apple Photos.",
+                    "Clear local cache? The next scan will re-analyze photos from scratch; Apple Photos is unaffected."
+                )
+            )
         }
     }
 
@@ -66,7 +71,7 @@ public struct ContentView: View {
             }
 
             VStack(spacing: 8) {
-                Text("MacPhotosClean cần quyền truy cập Apple Photos")
+                Text(viewModel.t("MacPhotosClean cần quyền truy cập Apple Photos", "MacPhotosClean Needs Apple Photos Access"))
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(DesignTokens.primaryText)
 
@@ -78,9 +83,9 @@ public struct ContentView: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("• 100% xử lý offline trên máy bằng Apple Vision — không tải ảnh lên mạng.")
-                Text("• Mọi thao tác xóa đều chuyển vào \"Đã xóa gần đây\" (30 ngày), có thể hoàn tác.")
-                Text("• Duyệt thư viện theo Chủ đề & Người, liên kết khuôn mặt tương tác, nén tiết kiệm dung lượng và tạo video 1080p.")
+                Text(viewModel.t("• 100% xử lý offline trên máy bằng Apple Vision — không tải ảnh lên mạng.", "• 100% offline on-device processing with Apple Vision — no cloud uploads."))
+                Text(viewModel.t("• Mọi thao tác xóa đều chuyển vào \"Đã xóa gần đây\" (30 ngày), có thể hoàn tác.", "• All deletions move safely to \"Recently Deleted\" (30 days), fully reversible."))
+                Text(viewModel.t("• Duyệt thư viện theo Chủ đề & Người, tìm OCR & ngữ nghĩa, phân tích dung lượng, nén HEIC/H.265 và tạo video 1080p.", "• Browse by Category & People, OCR & semantic search, Storage Insights, HEIC/H.265 compression, and 1080p slideshow maker."))
             }
             .font(.callout)
             .foregroundStyle(DesignTokens.secondaryText)
@@ -93,26 +98,32 @@ public struct ContentView: View {
 
             HStack(spacing: 10) {
                 if viewModel.authStatus == .denied || viewModel.authStatus == .restricted {
-                    Button("Mở Cài đặt Hệ thống") {
+                    Button(viewModel.t("Mở Cài đặt Hệ thống", "Open System Settings")) {
                         viewModel.openSystemSettingsPhotos()
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(DesignTokens.accent)
                     .controlSize(.large)
 
-                    Button("Kiểm tra lại quyền") {
+                    Button(viewModel.t("Kiểm tra lại quyền", "Check Again")) {
                         Task { await viewModel.refreshPermissionStatus() }
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.large)
                 } else {
-                    Button("Cấp quyền truy cập Ảnh") {
+                    Button(viewModel.t("Cấp quyền truy cập Ảnh", "Grant Photos Access")) {
                         Task { await viewModel.requestPermission() }
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(DesignTokens.accent)
                     .controlSize(.large)
                 }
+
+                Button(L10n.openFolderButton(viewModel.appLanguage)) {
+                    pickExternalFolder()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
             }
             .padding(.top, 4)
 
@@ -126,21 +137,38 @@ public struct ContentView: View {
     private var permissionExplanation: String {
         switch viewModel.authStatus {
         case .denied:
-            return "Quyền truy cập Thư viện Ảnh hiện đang bị tắt. Hãy mở Cài đặt Hệ thống → Quyền riêng tư & Bảo mật → Ảnh và bật cho MacPhotosClean."
+            return viewModel.t(
+                "Quyền truy cập Thư viện Ảnh hiện đang bị tắt. Hãy mở Cài đặt Hệ thống → Quyền riêng tư & Bảo mật → Ảnh và bật cho MacPhotosClean.",
+                "Photos library access is disabled. Open System Settings → Privacy & Security → Photos and enable MacPhotosClean."
+            )
         case .restricted:
-            return "Quyền truy cập Thư viện Ảnh đang bị giới hạn bởi cài đặt hệ thống (Screen Time / MDM)."
+            return viewModel.t(
+                "Quyền truy cập Thư viện Ảnh đang bị giới hạn bởi cài đặt hệ thống (Screen Time / MDM).",
+                "Photos library access is restricted by system settings (Screen Time / MDM)."
+            )
         default:
-            return "Ứng dụng cần quyền đọc và sắp xếp Thư viện Ảnh để dọn ảnh rác, gom ảnh tương tự, phân loại chủ đề/người và tạo video kỷ niệm."
+            return viewModel.t(
+                "Ứng dụng cần quyền đọc và sắp xếp Thư viện Ảnh để dọn ảnh rác, gom ảnh tương tự, phân loại chủ đề/người và tạo video kỷ niệm.",
+                "Grant access to clean junk photos, deduplicate similar bursts, browse by People & OCR, compress media, or scan an external folder."
+            )
         }
     }
 
-    // MARK: - Main NavigationSplitView Studio Shell
+    // MARK: - Main Studio Workspace (Standard Titled Window — Zero Titlebar Overlap)
 
     private var mainWorkspaceView: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            sidebarView
-                .navigationSplitViewColumnWidth(min: 224, ideal: 240, max: 268)
-        } detail: {
+        HStack(spacing: 0) {
+            if showSidebar {
+                sidebarView
+                    .frame(width: 236)
+                    .frame(maxHeight: .infinity)
+
+                Rectangle()
+                    .fill(DesignTokens.hairline)
+                    .frame(width: 1)
+                    .frame(maxHeight: .infinity)
+            }
+
             ZStack(alignment: .bottom) {
                 VStack(spacing: 0) {
                     compactTopBar
@@ -162,6 +190,8 @@ public struct ContentView: View {
                             PeopleLinkerView(viewModel: viewModel)
                         case .visualSearch:
                             VisualSearchView(viewModel: viewModel)
+                        case .storage:
+                            StorageInsightsView(viewModel: viewModel)
                         case .junk:
                             JunkCleanerView(viewModel: viewModel)
                         case .similar:
@@ -179,6 +209,7 @@ public struct ContentView: View {
                         .frame(height: 1)
                     safetyFooterBanner
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(DesignTokens.canvasBackground)
 
                 if let toast = viewModel.toastMessage {
@@ -187,7 +218,9 @@ public struct ContentView: View {
                         .transition(.opacity)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background(DesignTokens.canvasBackground)
         .onChange(of: viewModel.similarityPreset) { _, _ in
             viewModel.handleScanOptionChanged()
         }
@@ -243,9 +276,9 @@ public struct ContentView: View {
             // Grouped Navigation Sections
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    sidebarGroup(title: "Khám phá", tabs: [.library, .people, .visualSearch])
-                    sidebarGroup(title: "Dọn dẹp", tabs: [.junk, .similar, .compression])
-                    sidebarGroup(title: "Sáng tạo", tabs: [.storyPicker])
+                    sidebarGroup(title: L10n.sidebarExplore(viewModel.appLanguage), tabs: [.library, .people, .visualSearch])
+                    sidebarGroup(title: L10n.sidebarCleanUp(viewModel.appLanguage), tabs: [.storage, .junk, .similar, .compression])
+                    sidebarGroup(title: L10n.sidebarCreate(viewModel.appLanguage), tabs: [.storyPicker])
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 12)
@@ -256,18 +289,18 @@ public struct ContentView: View {
             // Session Savings Card
             if viewModel.deletedCountThisSession > 0 || viewModel.freedBytesThisSession > 0 {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("PHIÊN NÀY")
+                    Text(viewModel.t("PHIÊN NÀY", "THIS SESSION"))
                         .font(.system(size: 9.5, weight: .bold))
                         .tracking(0.7)
                         .foregroundStyle(DesignTokens.keep)
                     if viewModel.deletedCountThisSession > 0 {
-                        Text("Đã dọn: \(viewModel.deletedCountThisSession) ảnh")
+                        Text(viewModel.t("Đã dọn: \(viewModel.deletedCountThisSession) ảnh", "Cleaned: \(viewModel.deletedCountThisSession) items"))
                             .font(.caption.weight(.medium))
                             .tabularDigits()
                             .foregroundStyle(DesignTokens.primaryText)
                     }
                     if viewModel.freedBytesThisSession > 0 {
-                        Text("Tiết kiệm: ~\(Formatters.fileSize(viewModel.freedBytesThisSession))")
+                        Text(viewModel.t("Tiết kiệm: ~\(Formatters.fileSize(viewModel.freedBytesThisSession))", "Saved: ~\(Formatters.fileSize(viewModel.freedBytesThisSession))"))
                             .font(.caption.weight(.semibold))
                             .tabularDigits()
                             .foregroundStyle(DesignTokens.keep)
@@ -288,7 +321,7 @@ public struct ContentView: View {
             VStack(alignment: .leading, spacing: 7) {
                 if viewModel.cacheStats.entryCount > 0 {
                     HStack(spacing: 6) {
-                        Text("Cache: \(viewModel.cacheStats.entryCount) ảnh")
+                        Text(viewModel.t("Cache: \(viewModel.cacheStats.entryCount) ảnh", "Cache: \(viewModel.cacheStats.entryCount) photos"))
                             .font(.caption.weight(.semibold))
                             .tabularDigits()
                             .foregroundStyle(DesignTokens.primaryText)
@@ -300,7 +333,7 @@ public struct ContentView: View {
                             .foregroundStyle(DesignTokens.secondaryText)
                     }
 
-                    Button("Xóa cache") {
+                    Button(viewModel.t("Xóa cache", "Clear Cache")) {
                         showClearCacheConfirm = true
                     }
                     .buttonStyle(.bordered)
@@ -308,16 +341,42 @@ public struct ContentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .disabled(viewModel.isScanning || viewModel.isPerformingAction || viewModel.isCompressing)
                 } else {
-                    Text("Cache: chưa có dữ liệu")
+                    Text(viewModel.t("Cache: chưa có dữ liệu", "Cache: empty"))
                         .font(.caption)
                         .foregroundStyle(DesignTokens.secondaryText)
                 }
 
                 if let duration = viewModel.lastScanDuration, viewModel.hasScannedOnce && !viewModel.isScanning {
-                    Text(String(format: "Quét gần nhất: %.1fs · %d ảnh", duration, viewModel.totalScannedCount))
-                        .font(.caption2)
-                        .tabularDigits()
-                        .foregroundStyle(DesignTokens.tertiaryText)
+                    Text(
+                        viewModel.appLanguage == .vi
+                            ? String(format: "Quét gần nhất: %.1fs · %d ảnh", duration, viewModel.totalScannedCount)
+                            : String(format: "Last scan: %.1fs · %d items", duration, viewModel.totalScannedCount)
+                    )
+                    .font(.caption2)
+                    .tabularDigits()
+                    .foregroundStyle(DesignTokens.tertiaryText)
+                }
+
+                Divider()
+                    .padding(.vertical, 1)
+
+                // Sleek Compact Bilingual VI | EN Toggle
+                HStack(spacing: 8) {
+                    Image(systemName: "globe")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(DesignTokens.secondaryText)
+                    Text(viewModel.t("Ngôn ngữ", "Language"))
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(DesignTokens.secondaryText)
+                    Spacer(minLength: 4)
+                    Picker("Language", selection: $viewModel.appLanguage) {
+                        Text("VI").tag(AppLanguage.vi)
+                        Text("EN").tag(AppLanguage.en)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(width: 78)
                 }
             }
             .padding(11)
@@ -357,7 +416,7 @@ public struct ContentView: View {
                     .frame(width: 18)
                     .foregroundStyle(isSelected ? Color.white : DesignTokens.secondaryText)
 
-                Text(tab.title)
+                Text(tab.title(lang: viewModel.appLanguage))
                     .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                     .lineLimit(1)
 
@@ -397,6 +456,7 @@ public struct ContentView: View {
         case .library: return viewModel.allPhotos.count
         case .people: return viewModel.effectivePersonClusters.count
         case .visualSearch: return viewModel.visualSearchMatches.count
+        case .storage: return 0
         case .junk: return viewModel.junkItems.count + viewModel.emptyAlbums.count
         case .similar: return viewModel.similarGroups.count
         case .compression: return viewModel.compressionCandidates.count
@@ -404,27 +464,67 @@ public struct ContentView: View {
         }
     }
 
-    private func loadBrandIcon() -> NSImage? {
+    private func pickExternalFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.title = viewModel.t("Chọn thư mục ảnh hoặc ổ đĩa ngoài", "Select Photo Folder or External Drive")
+        panel.prompt = viewModel.t("Quét thư mục", "Scan Folder")
+        if panel.runModal() == .OK, let url = panel.url {
+            viewModel.openExternalFolder(url)
+        }
+    }
+
+    private static let cachedBrandIcon: NSImage? = {
         if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
            let img = NSImage(contentsOf: url) {
             return img
         }
-        return NSApp.applicationIconImage
+        return nil
+    }()
+
+    private func loadBrandIcon() -> NSImage? {
+        Self.cachedBrandIcon ?? NSApp.applicationIconImage
     }
 
     // MARK: - Compact Single-Row Top Bar
 
     private var compactTopBar: some View {
         HStack(spacing: 12) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    showSidebar.toggle()
+                }
+            } label: {
+                Image(systemName: "sidebar.left")
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundStyle(DesignTokens.secondaryText)
+                    .frame(width: 26, height: 24)
+                    .background(DesignTokens.cardSurface, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DesignTokens.controlRadius)
+                            .stroke(DesignTokens.hairline, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .help(showSidebar ? viewModel.t("Ẩn thanh bên", "Hide Sidebar") : viewModel.t("Hiện thanh bên", "Show Sidebar"))
+
             HStack(spacing: 6) {
-                Text("Phạm vi")
+                Text(L10n.scopeLabel(viewModel.appLanguage))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(DesignTokens.secondaryText)
-                Picker("Phạm vi quét", selection: $viewModel.selectedScope) {
-                    Text(ScopeOption.last30Days.label).tag(ScopeOption.last30Days)
-                    Text(ScopeOption.last90Days.label).tag(ScopeOption.last90Days)
-                    Text(ScopeOption.lastYear.label).tag(ScopeOption.lastYear)
-                    Text(ScopeOption.allPhotos.label).tag(ScopeOption.allPhotos)
+                Picker(L10n.scopeLabel(viewModel.appLanguage), selection: $viewModel.selectedScope) {
+                    Text(ScopeOption.last30Days.label(lang: viewModel.appLanguage)).tag(ScopeOption.last30Days)
+                    Text(ScopeOption.last90Days.label(lang: viewModel.appLanguage)).tag(ScopeOption.last90Days)
+                    Text(ScopeOption.lastYear.label(lang: viewModel.appLanguage)).tag(ScopeOption.lastYear)
+                    Text(ScopeOption.allPhotos.label(lang: viewModel.appLanguage)).tag(ScopeOption.allPhotos)
+
+                    if let folderURL = viewModel.externalFolderURL {
+                        Divider()
+                        Text(ScopeOption.folder(folderURL).label(lang: viewModel.appLanguage))
+                            .tag(ScopeOption.folder(folderURL))
+                    }
 
                     if !viewModel.albums.isEmpty {
                         Divider()
@@ -435,37 +535,52 @@ public struct ContentView: View {
                     }
                 }
                 .labelsHidden()
-                .frame(width: 175)
+                .frame(width: 170)
                 .disabled(viewModel.isScanning)
+
+                Button {
+                    pickExternalFolder()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "folder")
+                            .font(.system(size: 11, weight: .medium))
+                        Text(L10n.openFolderButton(viewModel.appLanguage))
+                            .font(.caption.weight(.medium))
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(viewModel.isScanning)
+                .help(viewModel.t("Quét ảnh từ thư mục ngoài hoặc thẻ nhớ / ổ cứng ngoài (không cần nhập vào Apple Photos)", "Scan photos from a local folder, SD card, or external drive"))
             }
 
             HStack(spacing: 6) {
-                Text("Độ giống")
+                Text(L10n.similarityLabel(viewModel.appLanguage))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(DesignTokens.secondaryText)
-                Picker("Độ nhạy ảnh tương tự", selection: $viewModel.similarityPreset) {
+                Picker(L10n.similarityLabel(viewModel.appLanguage), selection: $viewModel.similarityPreset) {
                     ForEach(SimilarityPreset.allCases) { preset in
-                        Text(preset.shortLabel).tag(preset)
+                        Text(preset.shortLabel(lang: viewModel.appLanguage)).tag(preset)
                     }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 185)
+                .frame(width: 170)
                 .disabled(viewModel.isScanning)
-                .help("Chặt (0.45): rất giống · Vừa (0.65): khuyên dùng · Rộng (0.85): cùng bối cảnh")
+                .help(viewModel.t("Chặt (0.22): trùng y hệt · Vừa (0.34): chụp liên tiếp · Rộng (0.46): cùng góc chụp", "Tight (0.22): exact duplicates · Medium (0.34): burst shots · Wide (0.46): similar angles"))
             }
 
-            Toggle("Gom trùng khác ngày", isOn: $viewModel.includeCrossDayDuplicates)
+            Toggle(L10n.crossDayDuplicates(viewModel.appLanguage), isOn: $viewModel.includeCrossDayDuplicates)
                 .toggleStyle(.checkbox)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(DesignTokens.primaryText)
                 .disabled(viewModel.isScanning)
-                .help("Tìm cả ảnh trùng lặp lưu lại từ Zalo, Messenger hoặc tải về ở những ngày khác nhau.")
+                .help(viewModel.t("Tìm cả ảnh trùng lặp lưu lại từ Zalo, Messenger hoặc tải về ở những ngày khác nhau.", "Also group duplicate images saved or downloaded across different days."))
 
             Spacer()
 
             if viewModel.isScanning {
-                Button("Dừng") {
+                Button(L10n.stopScan(viewModel.appLanguage)) {
                     viewModel.cancelScan()
                 }
                 .buttonStyle(.borderedProminent)
@@ -475,7 +590,7 @@ public struct ContentView: View {
                 Button {
                     viewModel.startScan()
                 } label: {
-                    Text("Quét ngay")
+                    Text(L10n.scanNow(viewModel.appLanguage))
                         .font(.callout.weight(.semibold))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)
@@ -526,13 +641,17 @@ public struct ContentView: View {
 
     private var safetyFooterBanner: some View {
         HStack(spacing: 8) {
-            Text("Mọi thao tác xóa đều chuyển vào Đã xóa gần đây (30 ngày) trong Apple Photos — an toàn, có thể hoàn tác.")
-                .font(.caption)
-                .foregroundStyle(DesignTokens.secondaryText)
-                .lineLimit(1)
+            Text(
+                viewModel.isFolderScope
+                    ? L10n.safetyFooterFolder(viewModel.appLanguage)
+                    : L10n.safetyFooterPhotos(viewModel.appLanguage)
+            )
+            .font(.caption)
+            .foregroundStyle(DesignTokens.secondaryText)
+            .lineLimit(1)
             Spacer()
-            if viewModel.authStatus == .limited {
-                StudioBadge("Truy cập Ảnh giới hạn", tint: DesignTokens.warning)
+            if viewModel.authStatus == .limited && !viewModel.isFolderScope {
+                StudioBadge(viewModel.t("Truy cập Ảnh giới hạn", "Limited Photos Access"), tint: DesignTokens.warning)
             }
         }
         .padding(.horizontal, DesignTokens.barHorizontalPadding)

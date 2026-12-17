@@ -267,4 +267,59 @@ public extension View {
     func tabularDigits() -> some View {
         self.monospacedDigit()
     }
+
+    /// Zero-delay macOS click handler: fires `onSingleClick` immediately (0ms) on click 1,
+    /// and `onDoubleClick` on click 2 without waiting `NSEvent.doubleClickInterval` (~0.5s).
+    /// When `restoreSelectionOnDoubleClick` is `true` and `onDoubleClick != nil`, click 2
+    /// calls `onSingleClick()` once more to undo click 1's toggle before running `onDoubleClick`.
+    func instantClick(
+        restoreSelectionOnDoubleClick: Bool = true,
+        onSingleClick: @escaping () -> Void,
+        onDoubleClick: (() -> Void)? = nil
+    ) -> some View {
+        self.onTapGesture(count: 1) {
+            let clicks = NSApp.currentEvent?.clickCount ?? 1
+            if clicks >= 2, let onDoubleClick {
+                if restoreSelectionOnDoubleClick {
+                    onSingleClick()
+                }
+                onDoubleClick()
+            } else {
+                onSingleClick()
+            }
+        }
+    }
+}
+
+/// Safe RAII wrapper around `NSEvent.addLocalMonitorForEvents` ensuring monitors
+/// are ALWAYS removed in `deinit` even if SwiftUI skips `onDisappear` on window teardown.
+public final class LocalKeyMonitor {
+    private var token: Any?
+
+    public init() {}
+
+    @MainActor
+    public func start(handler: @escaping @MainActor (NSEvent) -> Bool) {
+        stop()
+        token = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let consumed: Bool = MainActor.assumeIsolated {
+                handler(event)
+            }
+            return consumed ? nil : event
+        }
+    }
+
+    @MainActor
+    public func stop() {
+        if let token {
+            NSEvent.removeMonitor(token)
+            self.token = nil
+        }
+    }
+
+    deinit {
+        if let token {
+            NSEvent.removeMonitor(token)
+        }
+    }
 }

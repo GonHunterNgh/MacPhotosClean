@@ -22,11 +22,96 @@ public struct AlbumInfo: Identifiable, Hashable, Sendable {
     }
 }
 
+public enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
+    case vi
+    case en
+
+    public var id: String { rawValue }
+}
+
+public enum AutoMarkRule: String, CaseIterable, Identifiable, Codable, Sendable {
+    case bestQuality
+    case highestResolution
+    case preferFavorites
+    case preferRAW
+    case preferNewest
+    case preferOldest
+
+    public var id: String { rawValue }
+
+    public var displayNameVI: String {
+        switch self {
+        case .bestQuality: return "Đẹp nhất (AI + Mắt mở)"
+        case .highestResolution: return "Độ phân giải cao nhất"
+        case .preferFavorites: return "Ưu tiên Yêu thích"
+        case .preferRAW: return "Ưu tiên RAW > JPEG"
+        case .preferNewest: return "Ảnh mới nhất"
+        case .preferOldest: return "Ảnh cũ nhất"
+        }
+    }
+
+    public var displayNameEN: String {
+        switch self {
+        case .bestQuality: return "Best Quality (AI + Eyes Open)"
+        case .highestResolution: return "Highest Resolution"
+        case .preferFavorites: return "Prefer Favorites"
+        case .preferRAW: return "Prefer RAW > JPEG"
+        case .preferNewest: return "Newest First"
+        case .preferOldest: return "Oldest First"
+        }
+    }
+}
+
+public struct StorageCategoryStat: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let titleVI: String
+    public let titleEN: String
+    public let count: Int
+    public let bytes: Int64
+    public let colorKey: String
+
+    public init(
+        id: String,
+        titleVI: String,
+        titleEN: String,
+        count: Int,
+        bytes: Int64,
+        colorKey: String
+    ) {
+        self.id = id
+        self.titleVI = titleVI
+        self.titleEN = titleEN
+        self.count = count
+        self.bytes = bytes
+        self.colorKey = colorKey
+    }
+}
+
+public struct StorageBreakdown: Sendable {
+    public let totalScannedBytes: Int64
+    public let reclaimableBytes: Int64
+    public let categories: [StorageCategoryStat]
+    public let topHeaviest: [PhotoItem]
+
+    public init(
+        totalScannedBytes: Int64,
+        reclaimableBytes: Int64,
+        categories: [StorageCategoryStat],
+        topHeaviest: [PhotoItem]
+    ) {
+        self.totalScannedBytes = totalScannedBytes
+        self.reclaimableBytes = reclaimableBytes
+        self.categories = categories
+        self.topHeaviest = topHeaviest
+    }
+}
+
 public enum ScanScope: Hashable, Sendable {
     case lastDays(Int)
     case allPhotos
     case album(id: String, title: String)
     case dateRange(start: Date, end: Date)
+    case folder(URL)
 }
 
 public enum JunkCategory: String, CaseIterable, Identifiable, Sendable {
@@ -148,6 +233,7 @@ public struct SavedPersonGroup: Identifiable, Hashable, Codable, Sendable {
     public let id: String
     public var name: String
     public var seedFaces: [FaceSeed]
+    public var negativeSeeds: [FaceSeed]
     public var includedAssetIDs: [String]
     public var excludedAssetIDs: [String]
     public var threshold: Float
@@ -157,18 +243,36 @@ public struct SavedPersonGroup: Identifiable, Hashable, Codable, Sendable {
         id: String = UUID().uuidString,
         name: String,
         seedFaces: [FaceSeed],
+        negativeSeeds: [FaceSeed] = [],
         includedAssetIDs: [String] = [],
         excludedAssetIDs: [String] = [],
-        threshold: Float = 0.42,
+        threshold: Float = 0.48,
         matchedAssetIDs: [String] = []
     ) {
         self.id = id
         self.name = name
         self.seedFaces = seedFaces
+        self.negativeSeeds = negativeSeeds
         self.includedAssetIDs = includedAssetIDs
         self.excludedAssetIDs = excludedAssetIDs
         self.threshold = threshold
         self.matchedAssetIDs = matchedAssetIDs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, seedFaces, negativeSeeds, includedAssetIDs, excludedAssetIDs, threshold, matchedAssetIDs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.seedFaces = try container.decode([FaceSeed].self, forKey: .seedFaces)
+        self.negativeSeeds = try container.decodeIfPresent([FaceSeed].self, forKey: .negativeSeeds) ?? []
+        self.includedAssetIDs = try container.decodeIfPresent([String].self, forKey: .includedAssetIDs) ?? []
+        self.excludedAssetIDs = try container.decodeIfPresent([String].self, forKey: .excludedAssetIDs) ?? []
+        self.threshold = try container.decodeIfPresent(Float.self, forKey: .threshold) ?? 0.48
+        self.matchedAssetIDs = try container.decodeIfPresent([String].self, forKey: .matchedAssetIDs) ?? []
     }
 }
 
@@ -195,14 +299,16 @@ public struct FaceCandidateCard: Identifiable, Hashable, Sendable {
 public struct FaceCropRecord: Hashable, Codable, Sendable {
     public let boundingBox: CGRect
     public let featurePrintData: Data
+    public let embeddingVersion: Int
 
-    public init(boundingBox: CGRect, featurePrintData: Data) {
+    public init(boundingBox: CGRect, featurePrintData: Data, embeddingVersion: Int = 1) {
         self.boundingBox = boundingBox
         self.featurePrintData = featurePrintData
+        self.embeddingVersion = embeddingVersion
     }
 
     private enum CodingKeys: String, CodingKey {
-        case x, y, width, height, featurePrintData
+        case x, y, width, height, featurePrintData, embeddingVersion
     }
 
     public init(from decoder: Decoder) throws {
@@ -213,6 +319,7 @@ public struct FaceCropRecord: Hashable, Codable, Sendable {
         let height = try container.decode(Double.self, forKey: .height)
         self.boundingBox = CGRect(x: x, y: y, width: width, height: height)
         self.featurePrintData = try container.decode(Data.self, forKey: .featurePrintData)
+        self.embeddingVersion = try container.decodeIfPresent(Int.self, forKey: .embeddingVersion) ?? 1
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -222,10 +329,13 @@ public struct FaceCropRecord: Hashable, Codable, Sendable {
         try container.encode(Double(boundingBox.size.width), forKey: .width)
         try container.encode(Double(boundingBox.size.height), forKey: .height)
         try container.encode(featurePrintData, forKey: .featurePrintData)
+        try container.encode(embeddingVersion, forKey: .embeddingVersion)
     }
 
     public static func == (lhs: FaceCropRecord, rhs: FaceCropRecord) -> Bool {
-        lhs.boundingBox == rhs.boundingBox && lhs.featurePrintData == rhs.featurePrintData
+        lhs.boundingBox == rhs.boundingBox
+            && lhs.featurePrintData == rhs.featurePrintData
+            && lhs.embeddingVersion == rhs.embeddingVersion
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -234,6 +344,7 @@ public struct FaceCropRecord: Hashable, Codable, Sendable {
         hasher.combine(Double(boundingBox.size.width))
         hasher.combine(Double(boundingBox.size.height))
         hasher.combine(featurePrintData)
+        hasher.combine(embeddingVersion)
     }
 }
 
@@ -436,6 +547,12 @@ public protocol MediaCompressing: Sendable {
         minSavingsRatio: Double,
         progress: @escaping @Sendable (CompressionBatchProgress) -> Void
     ) async -> CompressionBatchResult
+    func convertLivePhotosToStaticHEIC(
+        assetIDs: [String],
+        preset: CompressionPreset,
+        minSavingsRatio: Double,
+        progress: @escaping @Sendable (CompressionBatchProgress) -> Void
+    ) async -> CompressionBatchResult
     func estimatedCompressedBytes(for item: PhotoItem, preset: CompressionPreset) -> Int64
 }
 
@@ -482,7 +599,7 @@ public struct ScanOptions: Hashable, Sendable {
     public var maxConcurrency: Int
 
     public init(
-        similarityThreshold: Float = 0.65,
+        similarityThreshold: Float = 0.34,
         includeCrossDayDuplicates: Bool = false,
         maxConcurrency: Int = 3
     ) {
@@ -520,6 +637,8 @@ public struct CachedPhotoAnalysis: Sendable {
     public let scoreBreakdown: PhotoScoreBreakdown?
     public let categories: [PhotoCategory]
     public let faceCrops: [FaceCropRecord]
+    public let ocrText: String?
+    public let rawLabels: [String]
 
     public init(
         assetID: String,
@@ -538,7 +657,9 @@ public struct CachedPhotoAnalysis: Sendable {
         hasFaces: Bool = false,
         scoreBreakdown: PhotoScoreBreakdown? = nil,
         categories: [PhotoCategory] = [],
-        faceCrops: [FaceCropRecord] = []
+        faceCrops: [FaceCropRecord] = [],
+        ocrText: String? = nil,
+        rawLabels: [String] = []
     ) {
         self.assetID = assetID
         self.cacheVersion = cacheVersion
@@ -557,6 +678,8 @@ public struct CachedPhotoAnalysis: Sendable {
         self.scoreBreakdown = scoreBreakdown
         self.categories = categories
         self.faceCrops = faceCrops
+        self.ocrText = ocrText
+        self.rawLabels = rawLabels
     }
 }
 
@@ -593,6 +716,10 @@ public struct PhotoItem: Identifiable, Hashable, Sendable {
     public var scoreBreakdown: PhotoScoreBreakdown?
     public var categories: [PhotoCategory]
     public var isLivePhoto: Bool
+    public var isRAW: Bool
+    public var ocrText: String?
+    public var rawLabels: [String]
+    public var fileURL: URL?
 
     public init(
         id: String,
@@ -611,7 +738,11 @@ public struct PhotoItem: Identifiable, Hashable, Sendable {
         hasFaces: Bool = false,
         scoreBreakdown: PhotoScoreBreakdown? = nil,
         categories: [PhotoCategory] = [],
-        isLivePhoto: Bool = false
+        isLivePhoto: Bool = false,
+        isRAW: Bool = false,
+        ocrText: String? = nil,
+        rawLabels: [String] = [],
+        fileURL: URL? = nil
     ) {
         self.id = id
         self.creationDate = creationDate
@@ -630,6 +761,10 @@ public struct PhotoItem: Identifiable, Hashable, Sendable {
         self.scoreBreakdown = scoreBreakdown
         self.categories = categories
         self.isLivePhoto = isLivePhoto
+        self.isRAW = isRAW
+        self.ocrText = ocrText
+        self.rawLabels = rawLabels
+        self.fileURL = fileURL
     }
 }
 
@@ -740,6 +875,7 @@ public struct StoryAutoPickOptions: Hashable, Sendable {
     public var dateRange: ClosedRange<Date>?
     public var excludeClosedEyes: Bool
     public var excludeJunkIDs: Set<String>
+    public var includeSameTripPhotos: Bool
 
     public init(
         targetCount: Int = 30,
@@ -748,7 +884,8 @@ public struct StoryAutoPickOptions: Hashable, Sendable {
         selectedCategories: Set<PhotoCategory> = [],
         dateRange: ClosedRange<Date>? = nil,
         excludeClosedEyes: Bool = true,
-        excludeJunkIDs: Set<String> = []
+        excludeJunkIDs: Set<String> = [],
+        includeSameTripPhotos: Bool = true
     ) {
         self.targetCount = targetCount
         self.selectedPersonIDs = selectedPersonIDs
@@ -757,6 +894,7 @@ public struct StoryAutoPickOptions: Hashable, Sendable {
         self.dateRange = dateRange
         self.excludeClosedEyes = excludeClosedEyes
         self.excludeJunkIDs = excludeJunkIDs
+        self.includeSameTripPhotos = includeSameTripPhotos
     }
 }
 
@@ -859,6 +997,8 @@ public protocol PhotoLibraryProviding: Sendable {
     func startCachingThumbnails(assetIDs: [String], targetSize: CGSize)
     func stopCachingThumbnails(assetIDs: [String], targetSize: CGSize)
     func deleteAssets(ids: [String]) async throws
+    func mergeMetadata(from sourceIDs: [String], into targetID: String) async throws
+    func observeLibraryChanges() -> AsyncStream<Void>
     func addAssetsToAlbum(ids: [String], albumTitle: String) async throws
     func removeAssetsFromAlbum(ids: [String], albumTitle: String) async throws
     func fetchAssetIDs(inAlbumTitle: String) async -> Set<String>
@@ -898,14 +1038,34 @@ public protocol VisionAnalyzing: Sendable {
 
     func matchPhotosForFaceSeeds(
         seedFaces: [FaceSeed],
+        negativeSeeds: [FaceSeed],
         candidates: [PhotoItem],
         excludedAssetIDs: Set<String>,
         includedAssetIDs: Set<String>,
-        threshold: Float
+        threshold: Float,
+        soloFaceOnly: Bool
     ) async -> [VisualSearchMatch]
 }
 
 public extension VisionAnalyzing {
+    func matchPhotosForFaceSeeds(
+        seedFaces: [FaceSeed],
+        candidates: [PhotoItem],
+        excludedAssetIDs: Set<String>,
+        includedAssetIDs: Set<String>,
+        threshold: Float
+    ) async -> [VisualSearchMatch] {
+        await matchPhotosForFaceSeeds(
+            seedFaces: seedFaces,
+            negativeSeeds: [],
+            candidates: candidates,
+            excludedAssetIDs: excludedAssetIDs,
+            includedAssetIDs: includedAssetIDs,
+            threshold: threshold,
+            soloFaceOnly: false
+        )
+    }
+
     func analyze(
         items: [PhotoItem],
         imageLoader: @escaping @Sendable (String, CGSize) async -> CGImage?,

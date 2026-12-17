@@ -6,16 +6,7 @@ public struct CompressionView: View {
     @Bindable public var viewModel: AppViewModel
 
     @State private var showCompressConfirm = false
-    @State private var previewCompareMode: PreviewCompareMode = .split
-    @State private var splitRatio: CGFloat = 0.5
-
-    private enum PreviewCompareMode: String, CaseIterable, Identifiable {
-        case split = "Kéo so sánh"
-        case original = "Bản gốc"
-        case compressed = "Sau nén"
-
-        var id: String { rawValue }
-    }
+    @State private var showConvertLiveConfirm = false
 
     private let columns = [
         GridItem(.adaptive(minimum: 185, maximum: 220), spacing: DesignTokens.gridSpacing)
@@ -94,13 +85,29 @@ public struct CompressionView: View {
                 Task { await viewModel.previewCompression(for: currentPreviewID) }
             }
         }
-        .alert("Xác nhận nén & thay thế an toàn", isPresented: $showCompressConfirm) {
-            Button("Hủy", role: .cancel) {}
-            Button("Bắt đầu nén", role: .destructive) {
+        .alert(viewModel.t("Xác nhận nén & thay thế an toàn", "Confirm Safe Compress & Replace"), isPresented: $showCompressConfirm) {
+            Button(viewModel.t("Hủy", "Cancel"), role: .cancel) {}
+            Button(viewModel.t("Bắt đầu nén", "Start Compression"), role: .destructive) {
                 viewModel.startCompression()
             }
         } message: {
             Text(confirmAlertMessage(savings: savings))
+        }
+        .alert(
+            viewModel.t("Chuyển Live Photo sang ảnh tĩnh HEIC?", "Convert Live Photos to Static HEIC?"),
+            isPresented: $showConvertLiveConfirm
+        ) {
+            Button(viewModel.t("Hủy", "Cancel"), role: .cancel) {}
+            Button(viewModel.t("Chuyển \(viewModel.selectedLivePhotoCount) Live Photo", "Convert \(viewModel.selectedLivePhotoCount) Live Photos"), role: .destructive) {
+                Task { await viewModel.convertSelectedLivePhotosToStatic() }
+            }
+        } message: {
+            Text(
+                viewModel.t(
+                    "Chuyển \(viewModel.selectedLivePhotoCount) Live Photo đã chọn sang ảnh tĩnh HEIC (loại bỏ clip .mov kèm theo để giảm 2–4× dung lượng). Bản nén giữ nguyên ngày chụp, GPS, yêu thích và album. Bản Live Photo gốc được giữ an toàn trong \"Đã xóa gần đây\" suốt 30 ngày.",
+                    "Convert \(viewModel.selectedLivePhotoCount) selected Live Photos to static HEIC (removes bundled .mov clip for 2–4× smaller files). Metadata, favorites, and albums are preserved; original Live Photos move safely to Recently Deleted for 30 days."
+                )
+            )
         }
     }
 
@@ -119,8 +126,8 @@ public struct CompressionView: View {
                 HStack(spacing: 6) {
                     ForEach(CompressionFilter.allCases) { filter in
                         QuietFilterChip(
-                            title: filter.rawValue,
-                            count: filterCount(for: filter),
+                            title: filter.title(lang: viewModel.appLanguage),
+                            count: viewModel.compressionCount(for: filter),
                             isSelected: viewModel.compressionFilter == filter
                         ) {
                             viewModel.compressionFilter = filter
@@ -250,28 +257,9 @@ public struct CompressionView: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 150)
             } else if let preview = viewModel.compressionPreview {
-                let compressedNSImage = preview.previewImageData.flatMap { NSImage(data: $0) }
-
                 if let originalImg = viewModel.compressionPreviewOriginalImage,
-                   let compressedImg = compressedNSImage {
-                    VStack(spacing: 6) {
-                        beforeAfterVisualBox(original: originalImg, compressed: compressedImg)
-                            .frame(width: 280, height: 172)
-                            .clipShape(RoundedRectangle(cornerRadius: DesignTokens.cardRadius))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: DesignTokens.cardRadius)
-                                    .stroke(DesignTokens.hairline, lineWidth: 1)
-                            )
-
-                        Picker("Chế độ xem trước", selection: $previewCompareMode) {
-                            ForEach(PreviewCompareMode.allCases) { mode in
-                                Text(mode.rawValue).tag(mode)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .frame(width: 260)
-                    }
+                   let compressedImg = viewModel.compressionPreviewCompressedImage {
+                    BeforeAfterComparisonBox(original: originalImg, compressed: compressedImg)
                 } else if let originalImg = viewModel.compressionPreviewOriginalImage {
                     Image(nsImage: originalImg)
                         .resizable()
@@ -334,101 +322,6 @@ public struct CompressionView: View {
         .background(DesignTokens.panelBackground)
     }
 
-    @ViewBuilder
-    private func beforeAfterVisualBox(original: NSImage, compressed: NSImage) -> some View {
-        switch previewCompareMode {
-        case .original:
-            ZStack(alignment: .topLeading) {
-                Color.black
-                Image(nsImage: original)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
-                previewCornerBadge("Bản gốc")
-                    .padding(6)
-            }
-        case .compressed:
-            ZStack(alignment: .topTrailing) {
-                Color.black
-                Image(nsImage: compressed)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
-                previewCornerBadge("Sau nén")
-                    .padding(6)
-            }
-        case .split:
-            GeometryReader { geo in
-                let width = max(1, geo.size.width)
-                let height = max(1, geo.size.height)
-                let dividerX = width * splitRatio
-
-                ZStack {
-                    Color.black
-
-                    Image(nsImage: compressed)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: width, height: height)
-                        .clipped()
-
-                    Image(nsImage: original)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: width, height: height)
-                        .clipped()
-                        .mask(alignment: .leading) {
-                            Rectangle()
-                                .frame(width: dividerX, height: height)
-                        }
-
-                    Rectangle()
-                        .fill(Color.white)
-                        .frame(width: 2, height: height)
-                        .position(x: dividerX, y: height / 2)
-
-                    Circle()
-                        .fill(Color.white)
-                        .frame(width: 20, height: 20)
-                        .overlay(
-                            Image(systemName: "arrow.left.and.right")
-                                .font(.system(size: 8, weight: .bold))
-                                .foregroundStyle(.black)
-                        )
-                        .position(x: dividerX, y: height / 2)
-
-                    VStack {
-                        HStack {
-                            previewCornerBadge("Gốc")
-                            Spacer()
-                            previewCornerBadge("Sau nén")
-                        }
-                        .padding(6)
-                        Spacer()
-                    }
-                }
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            splitRatio = min(0.92, max(0.08, value.location.x / width))
-                        }
-                )
-            }
-        }
-    }
-
-    private func previewCornerBadge(_ text: String) -> some View {
-        Text(text)
-            .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
-            .foregroundStyle(.white)
-    }
-
     private func statBlock(label: String, value: String, tint: Color?) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label)
@@ -479,13 +372,13 @@ public struct CompressionView: View {
                 .fill(DesignTokens.hairline)
                 .frame(width: 1, height: 18)
 
-            Button("Chọn top 20 nặng nhất") {
+            Button(viewModel.t("Chọn top 20 nặng nhất", "Select Top 20 Largest")) {
                 viewModel.selectTopHeaviestCompressionCandidates(20)
             }
             .buttonStyle(.bordered)
             .disabled(candidatesCount == 0 || viewModel.isCompressing || viewModel.isPerformingAction)
 
-            Button("Bỏ chọn") {
+            Button(viewModel.t("Bỏ chọn", "Deselect")) {
                 viewModel.clearCompressionSelection()
             }
             .buttonStyle(.bordered)
@@ -494,16 +387,35 @@ public struct CompressionView: View {
             Spacer()
 
             if viewModel.isCompressing {
-                Button("Dừng") {
+                Button(viewModel.t("Dừng", "Stop")) {
                     viewModel.cancelCompression()
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(DesignTokens.destructive)
             } else {
+                if !viewModel.isFolderScope && (viewModel.compressionFilter == .livePhotos || viewModel.selectedLivePhotoCount > 0) {
+                    Button(
+                        viewModel.t(
+                            "Chuyển Live Photo → Ảnh tĩnh HEIC",
+                            "Convert Live Photo → Static HEIC"
+                        )
+                    ) {
+                        showConvertLiveConfirm = true
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(viewModel.selectedLivePhotoCount == 0 || viewModel.isPerformingAction)
+                    .help(
+                        viewModel.t(
+                            "Loại bỏ đoạn video .mov 1.5s kèm theo để giảm 2–4× dung lượng (bản gốc vẫn ở Đã xóa gần đây 30 ngày)",
+                            "Remove bundled 1.5s .mov clip for 2–4× savings (original stays in Recently Deleted for 30 days)"
+                        )
+                    )
+                }
+
                 Button {
                     showCompressConfirm = true
                 } label: {
-                    Text("Nén & Thay thế an toàn")
+                    Text(viewModel.t("Nén & Thay thế an toàn", "Compress & Safe Replace"))
                         .font(.callout.weight(.semibold))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)
@@ -511,8 +423,8 @@ public struct CompressionView: View {
                         .foregroundStyle(Color.white)
                 }
                 .buttonStyle(.plain)
-                .opacity((viewModel.selectedCompressionIDs.isEmpty || viewModel.isPerformingAction) ? 0.45 : 1.0)
-                .disabled(viewModel.selectedCompressionIDs.isEmpty || viewModel.isPerformingAction)
+                .opacity((viewModel.isFolderScope || viewModel.selectedCompressionIDs.isEmpty || viewModel.isPerformingAction) ? 0.45 : 1.0)
+                .disabled(viewModel.isFolderScope || viewModel.selectedCompressionIDs.isEmpty || viewModel.isPerformingAction)
             }
         }
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
@@ -561,16 +473,139 @@ public struct CompressionView: View {
             return "Siêu nhẹ"
         }
     }
+}
 
-    private func filterCount(for filter: CompressionFilter) -> Int {
-        switch filter {
-        case .all:
-            return viewModel.compressionCandidates.count
-        case .videos:
-            return viewModel.compressionCandidates.filter(\.isVideo).count
-        case .photos:
-            return viewModel.compressionCandidates.filter { !$0.isVideo }.count
+// MARK: - Isolated Before/After Comparison Box (60-120fps Drag Isolation)
+
+private struct BeforeAfterComparisonBox: View {
+    let original: NSImage
+    let compressed: NSImage
+
+    private enum PreviewCompareMode: String, CaseIterable, Identifiable {
+        case split = "Kéo so sánh"
+        case original = "Bản gốc"
+        case compressed = "Sau nén"
+
+        var id: String { rawValue }
+    }
+
+    @State private var compareMode: PreviewCompareMode = .split
+    @State private var splitRatio: CGFloat = 0.5
+
+    var body: some View {
+        VStack(spacing: 6) {
+            visualBox
+                .frame(width: 280, height: 172)
+                .clipShape(RoundedRectangle(cornerRadius: DesignTokens.cardRadius))
+                .overlay(
+                    RoundedRectangle(cornerRadius: DesignTokens.cardRadius)
+                        .stroke(DesignTokens.hairline, lineWidth: 1)
+                )
+
+            Picker("Chế độ xem trước", selection: $compareMode) {
+                ForEach(PreviewCompareMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 260)
         }
+    }
+
+    @ViewBuilder
+    private var visualBox: some View {
+        switch compareMode {
+        case .original:
+            ZStack(alignment: .topLeading) {
+                Color.black
+                Image(nsImage: original)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+                cornerBadge("Bản gốc")
+                    .padding(6)
+            }
+        case .compressed:
+            ZStack(alignment: .topTrailing) {
+                Color.black
+                Image(nsImage: compressed)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+                cornerBadge("Sau nén")
+                    .padding(6)
+            }
+        case .split:
+            GeometryReader { geo in
+                let width = max(1, geo.size.width)
+                let height = max(1, geo.size.height)
+                let dividerX = width * splitRatio
+
+                ZStack {
+                    Color.black
+
+                    Image(nsImage: compressed)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: width, height: height)
+                        .clipped()
+
+                    Image(nsImage: original)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: width, height: height)
+                        .clipped()
+                        .mask(alignment: .leading) {
+                            Rectangle()
+                                .frame(width: dividerX, height: height)
+                        }
+
+                    Rectangle()
+                        .fill(Color.white)
+                        .frame(width: 2, height: height)
+                        .position(x: dividerX, y: height / 2)
+
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 20, height: 20)
+                        .overlay(
+                            Image(systemName: "arrow.left.and.right")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundStyle(.black)
+                        )
+                        .position(x: dividerX, y: height / 2)
+
+                    VStack {
+                        HStack {
+                            cornerBadge("Gốc")
+                            Spacer()
+                            cornerBadge("Sau nén")
+                        }
+                        .padding(6)
+                        Spacer()
+                    }
+                }
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            splitRatio = min(0.92, max(0.08, value.location.x / width))
+                        }
+                )
+            }
+        }
+    }
+
+    private func cornerBadge(_ text: String) -> some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
+            .foregroundStyle(.white)
     }
 }
 
@@ -717,11 +752,13 @@ private struct CompressionCandidateCell: View, Equatable {
                 )
         )
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            viewModel.previewPhoto = item
-        }
-        .onTapGesture(count: 1) {
-            viewModel.toggleCompressionSelection(item.id)
-        }
+        .instantClick(
+            onSingleClick: {
+                viewModel.toggleCompressionSelection(item.id)
+            },
+            onDoubleClick: {
+                viewModel.previewPhoto = item
+            }
+        )
     }
 }

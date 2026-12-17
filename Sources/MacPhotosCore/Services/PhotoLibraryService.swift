@@ -22,6 +22,18 @@ public enum PhotoLibraryError: LocalizedError, Sendable {
     }
 }
 
+private final class PhotoLibraryChangeObserverProxy: NSObject, PHPhotoLibraryChangeObserver, @unchecked Sendable {
+    private let onChange: @Sendable () -> Void
+
+    init(onChange: @escaping @Sendable () -> Void) {
+        self.onChange = onChange
+    }
+
+    func photoLibraryDidChange(_ changeInstance: PHChange) {
+        onChange()
+    }
+}
+
 private final class OnceFlag: @unchecked Sendable {
     private let lock = OSAllocatedUnfairLock(initialState: false)
 
@@ -39,6 +51,7 @@ private final class ImageRequestState: @unchecked Sendable {
         var continuation: CheckedContinuation<NSImage?, Never>?
         var requestID: PHImageRequestID?
         var finished: Bool = false
+        var cancelled: Bool = false
     }
 
     private let lock = OSAllocatedUnfairLock(initialState: State())
@@ -53,10 +66,11 @@ private final class ImageRequestState: @unchecked Sendable {
         }
     }
 
+    /// Returns `true` ONLY when cancelled before `requestID` was stored (never on synchronous cache hits).
     func setRequestID(_ id: PHImageRequestID) -> Bool {
         lock.withLock { state in
             state.requestID = id
-            return state.finished
+            return state.cancelled
         }
     }
 
@@ -73,6 +87,7 @@ private final class ImageRequestState: @unchecked Sendable {
 
     func cancel() -> PHImageRequestID? {
         let (requestID, continuation) = lock.withLock { state -> (PHImageRequestID?, CheckedContinuation<NSImage?, Never>?) in
+            state.cancelled = true
             let reqID = state.requestID
             if state.finished {
                 return (reqID, nil)
@@ -294,6 +309,23 @@ public final class PhotoLibraryService: PhotoLibraryProviding, @unchecked Sendab
                     return []
                 }
                 fetchResult = PHAsset.fetchAssets(in: collection, options: options)
+            case .folder:
+                // External folders are scanned directly by FolderScannerService
+                return []
+            }
+
+            // O(1) smart-album lookup for RAW asset IDs (zero per-asset XPC overhead!)
+            var rawAssetIDs = Set<String>()
+            if let rawCollection = PHAssetCollection.fetchAssetCollections(
+                with: .smartAlbum,
+                subtype: .smartAlbumRAW,
+                options: nil
+            ).firstObject {
+                let rawResult = PHAsset.fetchAssets(in: rawCollection, options: nil)
+                rawAssetIDs.reserveCapacity(rawResult.count)
+                rawResult.enumerateObjects { asset, _, _ in
+                    rawAssetIDs.insert(asset.localIdentifier)
+                }
             }
 
             let totalCount = fetchResult.count
@@ -307,6 +339,7 @@ public final class PhotoLibraryService: PhotoLibraryProviding, @unchecked Sendab
                     let isVideo = asset.mediaType == .video
                     let isScreenshot = asset.mediaSubtypes.contains(.photoScreenshot)
                     let isLivePhoto = asset.mediaSubtypes.contains(.photoLive)
+                    let isRAW = rawAssetIDs.contains(asset.localIdentifier)
 
                     // Only query PHAssetResource for videos here; photos use instant pixel-based estimate
                     // (exact photo sizes are loaded on-demand via fetchExactFileSizes for Compression tab).
@@ -331,7 +364,8 @@ public final class PhotoLibraryService: PhotoLibraryProviding, @unchecked Sendab
                             isFavorite: asset.isFavorite,
                             estimatedFileSize: fileSize,
                             categories: isVideo ? [.video] : [],
-                            isLivePhoto: isLivePhoto
+                            isLivePhoto: isLivePhoto,
+                            isRAW: isRAW
                         )
                     )
                 }
@@ -467,7 +501,7 @@ public final class PhotoLibraryService: PhotoLibraryProviding, @unchecked Sendab
 
     public func loadCGImage(assetID: String, targetSize: CGSize) async -> CGImage? {
         let maxRequestedDimension = max(targetSize.width, targetSize.height)
-        let resizeMode: PHImageRequestOptionsResizeMode = maxRequestedDimension <= 512 ? .fast : .exact
+        let resizeMode: PHImageRequestOptionsResizeMode = maxRequestedDimension <= 768 ? .fast : .exact
 
         guard let nsImage = await requestImage(
             assetID: assetID,
@@ -491,9 +525,9 @@ public final class PhotoLibraryService: PhotoLibraryProviding, @unchecked Sendab
             guard let cg = sourceCG else { return nil }
 
             // Safety cap: if PhotoKit fell back to a huge full-res image for a small analysis request, downscale immediately
-            let maxAllowed = max(Int((maxRequestedDimension * 2.0).rounded()), 1024)
+            let maxAllowed = max(Int((maxRequestedDimension * 2.0).rounded()), 1280)
             let longestSide = max(cg.width, cg.height)
-            if maxRequestedDimension <= 512 && longestSide > maxAllowed && maxRequestedDimension > 0 {
+            if maxRequestedDimension <= 768 && longestSide > maxAllowed && maxRequestedDimension > 0 {
                 let scale = maxRequestedDimension / CGFloat(longestSide)
                 let dstW = max(1, Int((CGFloat(cg.width) * scale).rounded()))
                 let dstH = max(1, Int((CGFloat(cg.height) * scale).rounded()))
@@ -600,7 +634,7 @@ public final class PhotoLibraryService: PhotoLibraryProviding, @unchecked Sendab
         }
     }
 
-    // MARK: - Safe Deletion (Moves to Apple Photos Recently Deleted for 30 Days)
+    // MARK: - Safe Deletion & Metadata Merge
 
     public func deleteAssets(ids: [String]) async throws {
         guard !ids.isEmpty else { return }
@@ -611,6 +645,62 @@ public final class PhotoLibraryService: PhotoLibraryProviding, @unchecked Sendab
             PHAssetChangeRequest.deleteAssets(assets)
         }
         evictAssets(ids: ids)
+    }
+
+    public func mergeMetadata(from sourceIDs: [String], into targetID: String) async throws {
+        let filteredSourceIDs = sourceIDs.filter { $0 != targetID }
+        guard !filteredSourceIDs.isEmpty else { return }
+        guard let targetAsset = resolveAsset(id: targetID) else { return }
+
+        let sourceFetch = PHAsset.fetchAssets(withLocalIdentifiers: filteredSourceIDs, options: nil)
+        var sourceAssets: [PHAsset] = []
+        sourceAssets.reserveCapacity(sourceFetch.count)
+        sourceFetch.enumerateObjects { asset, _, _ in
+            sourceAssets.append(asset)
+        }
+        guard !sourceAssets.isEmpty else { return }
+
+        let shouldMarkFavorite = !targetAsset.isFavorite && sourceAssets.contains(where: \.isFavorite)
+
+        // Collect all mutable user albums containing any source asset
+        var albumsByID: [String: PHAssetCollection] = [:]
+        for source in sourceAssets {
+            let containing = PHAssetCollection.fetchAssetCollectionsContaining(
+                source,
+                with: .album,
+                options: nil
+            )
+            containing.enumerateObjects { collection, _, _ in
+                if collection.canPerform(.addContent) {
+                    albumsByID[collection.localIdentifier] = collection
+                }
+            }
+        }
+        let targetAlbums = Array(albumsByID.values)
+
+        guard shouldMarkFavorite || !targetAlbums.isEmpty else { return }
+
+        try await PHPhotoLibrary.shared().performChanges {
+            if shouldMarkFavorite {
+                let assetRequest = PHAssetChangeRequest(for: targetAsset)
+                assetRequest.isFavorite = true
+            }
+            for album in targetAlbums {
+                PHAssetCollectionChangeRequest(for: album)?.addAssets([targetAsset] as NSArray)
+            }
+        }
+    }
+
+    public func observeLibraryChanges() -> AsyncStream<Void> {
+        AsyncStream { continuation in
+            let proxy = PhotoLibraryChangeObserverProxy {
+                continuation.yield(())
+            }
+            PHPhotoLibrary.shared().register(proxy)
+            continuation.onTermination = { _ in
+                PHPhotoLibrary.shared().unregisterChangeObserver(proxy)
+            }
+        }
     }
 
     // MARK: - Curated Album Management

@@ -139,6 +139,13 @@ public final class JourneyVideoExportService: JourneyVideoExporting, Sendable {
         let dateFormatter = DateFormatter()
         dateFormatter.locale = Locale(identifier: "en_US_POSIX")
         dateFormatter.dateFormat = "dd/MM/yyyy"
+        let resources = Self.makeRenderResources(
+            width: width,
+            height: height,
+            title: trimmedTitle.isEmpty ? nil : trimmedTitle,
+            subtitle: trimmedSubtitle.isEmpty ? nil : trimmedSubtitle
+        )
+        let renderQueue = DispatchQueue(label: "com.macphotosclean.video.render", qos: .userInitiated)
 
         progress(
             VideoExportProgress(
@@ -172,10 +179,18 @@ public final class JourneyVideoExportService: JourneyVideoExporting, Sendable {
                         height: height,
                         ciContext: ciContext
                     )
+                    let dateOverlay = dateString.flatMap {
+                        Self.makeDateOverlayImage(
+                            text: $0,
+                            width: width,
+                            height: height,
+                            resources: resources
+                        )
+                    }
                     return PreparedSlide(
                         foreground: cgImage,
                         background: backdrop,
-                        dateText: dateString,
+                        dateOverlay: dateOverlay,
                         slideIndex: currentSlideIndex
                     )
                 }
@@ -240,11 +255,15 @@ public final class JourneyVideoExportService: JourneyVideoExporting, Sendable {
             throw JourneyVideoExportError.pixelBufferPoolUnavailable
         }
 
+        let poolBox = VideoSendableBox(value: pixelBufferPool)
+        let adaptorBox = VideoSendableBox(value: adaptor)
+        let resourcesBox = VideoSendableBox(value: resources)
+
         var globalFrameIndex = 0
         var renderedPhotoCount = 0
 
         func waitUntilReadyAndAppend(
-            drawBlock: (CGContext) -> Void
+            drawBlock: @escaping @Sendable (CGContext) -> Void
         ) async throws {
             if globalFrameIndex % 5 == 0 {
                 try Task.checkCancellation()
@@ -261,15 +280,25 @@ public final class JourneyVideoExportService: JourneyVideoExporting, Sendable {
             }
 
             let presentationTime = CMTime(value: CMTimeValue(globalFrameIndex), timescale: CMTimeScale(fps))
-            let appendSuccess = try autoreleasepool { () -> Bool in
-                let pixelBuffer = try Self.makePixelBuffer(from: pixelBufferPool)
-                try Self.renderIntoPixelBuffer(
-                    pixelBuffer,
-                    width: width,
-                    height: height,
-                    draw: drawBlock
-                )
-                return adaptor.append(pixelBuffer, withPresentationTime: presentationTime)
+            let appendSuccess: Bool = try await withCheckedThrowingContinuation { continuation in
+                renderQueue.async {
+                    do {
+                        let ok = try autoreleasepool { () -> Bool in
+                            let pixelBuffer = try Self.makePixelBuffer(from: poolBox.value)
+                            try Self.renderIntoPixelBuffer(
+                                pixelBuffer,
+                                width: width,
+                                height: height,
+                                colorSpace: resourcesBox.value.colorSpace,
+                                draw: drawBlock
+                            )
+                            return adaptorBox.value.append(pixelBuffer, withPresentationTime: presentationTime)
+                        }
+                        continuation.resume(returning: ok)
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
             }
 
             guard appendSuccess else {
@@ -309,8 +338,7 @@ public final class JourneyVideoExportService: JourneyVideoExporting, Sendable {
                             in: ctx,
                             width: width,
                             height: height,
-                            title: trimmedTitle,
-                            subtitle: trimmedSubtitle.isEmpty ? nil : trimmedSubtitle,
+                            resources: resourcesBox.value,
                             opacity: opacity
                         )
                     }
@@ -341,7 +369,8 @@ public final class JourneyVideoExportService: JourneyVideoExporting, Sendable {
                             height: height,
                             progress: localProgress,
                             enableKenBurns: options.enableKenBurns,
-                            alpha: 1.0
+                            alpha: 1.0,
+                            resources: resourcesBox.value
                         )
                     }
                 }
@@ -365,7 +394,8 @@ public final class JourneyVideoExportService: JourneyVideoExporting, Sendable {
                                     height: height,
                                     progress: outgoingProgress,
                                     enableKenBurns: options.enableKenBurns,
-                                    alpha: 1.0
+                                    alpha: 1.0,
+                                    resources: resourcesBox.value
                                 )
                                 Self.drawSlide(
                                     upcomingSlide,
@@ -374,7 +404,8 @@ public final class JourneyVideoExportService: JourneyVideoExporting, Sendable {
                                     height: height,
                                     progress: incomingProgress,
                                     enableKenBurns: options.enableKenBurns,
-                                    alpha: smoothAlpha
+                                    alpha: smoothAlpha,
+                                    resources: resourcesBox.value
                                 )
                             }
                         }
@@ -454,13 +485,216 @@ public final class JourneyVideoExportService: JourneyVideoExporting, Sendable {
         )
     }
 
-    // MARK: - Slide Preparation & Drawing
+    // MARK: - Slide Preparation & Hoisted Render Resources
 
-    private struct PreparedSlide {
+    private struct RenderResources {
+        let colorSpace: CGColorSpace
+        let charcoalGradient: CGGradient?
+        let captionScrimGradient: CGGradient?
+        let dateFont: CTFont
+        let softShadowImage: CGImage?
+        let titleCardOverlay: CGImage?
+        let captionBandHeight: Int
+    }
+
+    private struct PreparedSlide: @unchecked Sendable {
         let foreground: CGImage
         let background: CGImage?
-        let dateText: String?
+        let dateOverlay: CGImage?
         let slideIndex: Int
+    }
+
+    private static func makeRenderResources(
+        width: Int,
+        height: Int,
+        title: String?,
+        subtitle: String?
+    ) -> RenderResources {
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
+        let charcoalGradient = CGGradient(
+            colorsSpace: colorSpace,
+            colors: [
+                CGColor(red: 0.11, green: 0.12, blue: 0.15, alpha: 1.0),
+                CGColor(red: 0.05, green: 0.06, blue: 0.08, alpha: 1.0)
+            ] as CFArray,
+            locations: [0.0, 1.0]
+        )
+
+        let captionScrimGradient = CGGradient(
+            colorsSpace: colorSpace,
+            colors: [
+                CGColor(red: 0, green: 0, blue: 0, alpha: 0.0),
+                CGColor(red: 0, green: 0, blue: 0, alpha: 0.42)
+            ] as CFArray,
+            locations: [0.0, 1.0]
+        )
+
+        let h = CGFloat(height)
+        let dateFontSize = max(14.0, h * 0.026)
+        let dateFont = CTFontCreateWithName("HelveticaNeue-Medium" as CFString, dateFontSize, nil)
+
+        // Pre-render a tiny reusable soft shadow texture ONCE per export (replaces expensive per-frame CPU blur).
+        let softShadowImage: CGImage? = autoreleasepool {
+            let size = 192
+            let inset: CGFloat = 32
+            guard let ctx = CGContext(
+                data: nil,
+                width: size,
+                height: size,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else {
+                return nil
+            }
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: -4),
+                blur: 18,
+                color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.45)
+            )
+            ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 0.85))
+            ctx.fill(CGRect(x: inset, y: inset, width: CGFloat(size) - inset * 2, height: CGFloat(size) - inset * 2))
+            return ctx.makeImage()
+        }
+
+        // Pre-render opening title text layer ONCE so fade-in/out only blits a cached CGImage.
+        let titleCardOverlay: CGImage?
+        if let title, !title.isEmpty {
+            titleCardOverlay = autoreleasepool {
+                guard let ctx = CGContext(
+                    data: nil,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: colorSpace,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ) else {
+                    return nil
+                }
+
+                let w = CGFloat(width)
+                let titleFontSize = max(24.0, h * 0.062)
+                let titleFont = CTFontCreateWithName("HelveticaNeue-Bold" as CFString, titleFontSize, nil)
+                let titleAttrs: [CFString: Any] = [
+                    kCTFontAttributeName: titleFont,
+                    kCTForegroundColorAttributeName: CGColor(red: 0.96, green: 0.97, blue: 0.98, alpha: 1.0)
+                ]
+                if let attrTitle = CFAttributedStringCreate(nil, title as CFString, titleAttrs as CFDictionary) {
+                    let line = CTLineCreateWithAttributedString(attrTitle)
+                    let bounds = CTLineGetBoundsWithOptions(line, [])
+                    let yOffset: CGFloat = (subtitle == nil || subtitle?.isEmpty == true) ? 0 : h * 0.032
+                    ctx.textMatrix = .identity
+                    ctx.textPosition = CGPoint(x: (w - bounds.width) * 0.5, y: (h - bounds.height) * 0.5 + yOffset)
+                    CTLineDraw(line, ctx)
+                }
+
+                if let subtitle, !subtitle.isEmpty {
+                    let subFontSize = max(16.0, h * 0.030)
+                    let subFont = CTFontCreateWithName("HelveticaNeue" as CFString, subFontSize, nil)
+                    let subAttrs: [CFString: Any] = [
+                        kCTFontAttributeName: subFont,
+                        kCTForegroundColorAttributeName: CGColor(red: 0.78, green: 0.80, blue: 0.84, alpha: 0.9)
+                    ]
+                    if let attrSub = CFAttributedStringCreate(nil, subtitle as CFString, subAttrs as CFDictionary) {
+                        let line = CTLineCreateWithAttributedString(attrSub)
+                        let bounds = CTLineGetBoundsWithOptions(line, [])
+                        ctx.textMatrix = .identity
+                        ctx.textPosition = CGPoint(x: (w - bounds.width) * 0.5, y: (h - bounds.height) * 0.5 - h * 0.042)
+                        CTLineDraw(line, ctx)
+                    }
+                }
+
+                return ctx.makeImage()
+            }
+        } else {
+            titleCardOverlay = nil
+        }
+
+        let captionBandHeight = max(1, Int((h * 0.20).rounded()))
+        return RenderResources(
+            colorSpace: colorSpace,
+            charcoalGradient: charcoalGradient,
+            captionScrimGradient: captionScrimGradient,
+            dateFont: dateFont,
+            softShadowImage: softShadowImage,
+            titleCardOverlay: titleCardOverlay,
+            captionBandHeight: captionBandHeight
+        )
+    }
+
+    private static func makeDateOverlayImage(
+        text: String,
+        width: Int,
+        height: Int,
+        resources: RenderResources
+    ) -> CGImage? {
+        autoreleasepool {
+            let bandH = resources.captionBandHeight
+            guard let ctx = CGContext(
+                data: nil,
+                width: width,
+                height: bandH,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: resources.colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else {
+                return nil
+            }
+
+            let w = CGFloat(width)
+            let h = CGFloat(height)
+
+            if let scrim = resources.captionScrimGradient {
+                ctx.drawLinearGradient(
+                    scrim,
+                    start: CGPoint(x: 0, y: h * 0.18),
+                    end: CGPoint(x: 0, y: 0),
+                    options: []
+                )
+            }
+
+            let fontSize = max(14.0, h * 0.026)
+            let attributes: [CFString: Any] = [
+                kCTFontAttributeName: resources.dateFont,
+                kCTForegroundColorAttributeName: CGColor(red: 1, green: 1, blue: 1, alpha: 0.92)
+            ]
+            guard let attrString = CFAttributedStringCreate(nil, text as CFString, attributes as CFDictionary) else {
+                return nil
+            }
+            let line = CTLineCreateWithAttributedString(attrString)
+            let bounds = CTLineGetBoundsWithOptions(line, [])
+
+            let padX = fontSize * 0.55
+            let padY = fontSize * 0.30
+            let originX = w * 0.038
+            let originY = h * 0.044
+
+            let pillRect = CGRect(
+                x: originX - padX,
+                y: originY - padY + bounds.origin.y,
+                width: bounds.width + padX * 2,
+                height: bounds.height + padY * 2
+            )
+
+            let pillPath = CGPath(
+                roundedRect: pillRect,
+                cornerWidth: 8,
+                cornerHeight: 8,
+                transform: nil
+            )
+            ctx.addPath(pillPath)
+            ctx.setFillColor(CGColor(red: 0.05, green: 0.06, blue: 0.08, alpha: 0.48))
+            ctx.fillPath()
+
+            ctx.textMatrix = .identity
+            ctx.textPosition = CGPoint(x: originX, y: originY)
+            CTLineDraw(line, ctx)
+            return ctx.makeImage()
+        }
     }
 
     private static func makeAmbientBackdrop(
@@ -508,7 +742,8 @@ public final class JourneyVideoExportService: JourneyVideoExporting, Sendable {
         height: Int,
         progress: Double,
         enableKenBurns: Bool,
-        alpha: CGFloat
+        alpha: CGFloat,
+        resources: RenderResources
     ) {
         let canvasRect = CGRect(x: 0, y: 0, width: width, height: height)
 
@@ -531,7 +766,7 @@ public final class JourneyVideoExportService: JourneyVideoExporting, Sendable {
             ctx.interpolationQuality = .medium
             ctx.draw(background, in: canvasRect)
         } else {
-            drawCharcoalGradient(in: ctx, rect: canvasRect)
+            drawCharcoalGradient(in: ctx, rect: canvasRect, gradient: resources.charcoalGradient)
         }
 
         // 2. Aspect-fit foreground with optional Ken Burns zoom + gentle pan
@@ -566,37 +801,38 @@ public final class JourneyVideoExportService: JourneyVideoExporting, Sendable {
             height: drawH
         )
 
-        // Subtle lift shadow when portrait/narrow photo sits over the ambient backdrop
+        // Cheap pre-rendered lift shadow when portrait/narrow photo sits over the ambient backdrop
         let isLetterboxed = baseW < canvasRect.width * 0.96 || baseH < canvasRect.height * 0.96
-        ctx.saveGState()
-        if isLetterboxed {
-            ctx.setShadow(
-                offset: CGSize(width: 0, height: -8),
-                blur: 32,
-                color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.45)
+        if isLetterboxed, let shadowImage = resources.softShadowImage {
+            let padX = max(24.0, drawRect.width * 0.14)
+            let padY = max(24.0, drawRect.height * 0.14)
+            let shadowRect = CGRect(
+                x: drawRect.minX - padX,
+                y: drawRect.minY - padY - 6,
+                width: drawRect.width + padX * 2,
+                height: drawRect.height + padY * 2
             )
+            ctx.interpolationQuality = .low
+            ctx.draw(shadowImage, in: shadowRect)
         }
+
         ctx.interpolationQuality = .high
         ctx.draw(slide.foreground, in: drawRect)
-        ctx.restoreGState()
 
-        // 3. Optional subtle bottom-left date caption
-        if let dateText = slide.dateText, !dateText.isEmpty {
-            drawDateCaption(dateText, in: ctx, width: width, height: height)
+        // 3. Optional pre-rendered bottom-left date caption overlay (zero per-frame CoreText)
+        if let dateOverlay = slide.dateOverlay {
+            let overlayRect = CGRect(x: 0, y: 0, width: width, height: resources.captionBandHeight)
+            ctx.interpolationQuality = .medium
+            ctx.draw(dateOverlay, in: overlayRect)
         }
     }
 
-    private static func drawCharcoalGradient(in ctx: CGContext, rect: CGRect) {
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-              let gradient = CGGradient(
-                colorsSpace: colorSpace,
-                colors: [
-                    CGColor(red: 0.11, green: 0.12, blue: 0.15, alpha: 1.0),
-                    CGColor(red: 0.05, green: 0.06, blue: 0.08, alpha: 1.0)
-                ] as CFArray,
-                locations: [0.0, 1.0]
-              )
-        else {
+    private static func drawCharcoalGradient(
+        in ctx: CGContext,
+        rect: CGRect,
+        gradient: CGGradient?
+    ) {
+        guard let gradient else {
             ctx.setFillColor(CGColor(red: 0.07, green: 0.08, blue: 0.10, alpha: 1.0))
             ctx.fill(rect)
             return
@@ -609,130 +845,24 @@ public final class JourneyVideoExportService: JourneyVideoExporting, Sendable {
         )
     }
 
-    private static func drawDateCaption(
-        _ text: String,
-        in ctx: CGContext,
-        width: Int,
-        height: Int
-    ) {
-        let w = CGFloat(width)
-        let h = CGFloat(height)
-
-        // Subtle bottom scrim for legibility
-        if let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-           let scrim = CGGradient(
-            colorsSpace: colorSpace,
-            colors: [
-                CGColor(red: 0, green: 0, blue: 0, alpha: 0.0),
-                CGColor(red: 0, green: 0, blue: 0, alpha: 0.42)
-            ] as CFArray,
-            locations: [0.0, 1.0]
-           )
-        {
-            ctx.drawLinearGradient(
-                scrim,
-                start: CGPoint(x: 0, y: h * 0.18),
-                end: CGPoint(x: 0, y: 0),
-                options: []
-            )
-        }
-
-        let fontSize = max(14.0, h * 0.026)
-        let font = CTFontCreateWithName("HelveticaNeue-Medium" as CFString, fontSize, nil)
-        let attributes: [CFString: Any] = [
-            kCTFontAttributeName: font,
-            kCTForegroundColorAttributeName: CGColor(red: 1, green: 1, blue: 1, alpha: 0.92)
-        ]
-        guard let attrString = CFAttributedStringCreate(nil, text as CFString, attributes as CFDictionary) else {
-            return
-        }
-        let line = CTLineCreateWithAttributedString(attrString)
-        let bounds = CTLineGetBoundsWithOptions(line, [])
-
-        let padX = fontSize * 0.55
-        let padY = fontSize * 0.30
-        let originX = w * 0.038
-        let originY = h * 0.044
-
-        let pillRect = CGRect(
-            x: originX - padX,
-            y: originY - padY + bounds.origin.y,
-            width: bounds.width + padX * 2,
-            height: bounds.height + padY * 2
-        )
-
-        ctx.saveGState()
-        let pillPath = CGPath(
-            roundedRect: pillRect,
-            cornerWidth: 8,
-            cornerHeight: 8,
-            transform: nil
-        )
-        ctx.addPath(pillPath)
-        ctx.setFillColor(CGColor(red: 0.05, green: 0.06, blue: 0.08, alpha: 0.48))
-        ctx.fillPath()
-
-        ctx.textMatrix = .identity
-        ctx.textPosition = CGPoint(x: originX, y: originY)
-        CTLineDraw(line, ctx)
-        ctx.restoreGState()
-    }
-
     private static func drawTitleCard(
         in ctx: CGContext,
         width: Int,
         height: Int,
-        title: String,
-        subtitle: String?,
+        resources: RenderResources,
         opacity: CGFloat
     ) {
         let canvasRect = CGRect(x: 0, y: 0, width: width, height: height)
-        drawCharcoalGradient(in: ctx, rect: canvasRect)
+        drawCharcoalGradient(in: ctx, rect: canvasRect, gradient: resources.charcoalGradient)
 
         let clampedOpacity = min(1.0, max(0.0, opacity))
-        guard clampedOpacity > 0.001 else { return }
+        guard clampedOpacity > 0.001, let titleOverlay = resources.titleCardOverlay else { return }
 
         ctx.saveGState()
-        defer { ctx.restoreGState() }
-
-        let h = CGFloat(height)
-        let w = CGFloat(width)
-
-        let titleFontSize = max(24.0, h * 0.062)
-        let titleFont = CTFontCreateWithName("HelveticaNeue-Bold" as CFString, titleFontSize, nil)
-        let titleAttrs: [CFString: Any] = [
-            kCTFontAttributeName: titleFont,
-            kCTForegroundColorAttributeName: CGColor(red: 0.96, green: 0.97, blue: 0.98, alpha: clampedOpacity)
-        ]
-
-        if let attrTitle = CFAttributedStringCreate(nil, title as CFString, titleAttrs as CFDictionary) {
-            let line = CTLineCreateWithAttributedString(attrTitle)
-            let bounds = CTLineGetBoundsWithOptions(line, [])
-            let yOffset: CGFloat = subtitle == nil ? 0 : h * 0.032
-            let x = (w - bounds.width) * 0.5
-            let y = (h - bounds.height) * 0.5 + yOffset
-            ctx.textMatrix = .identity
-            ctx.textPosition = CGPoint(x: x, y: y)
-            CTLineDraw(line, ctx)
-        }
-
-        if let subtitle, !subtitle.isEmpty {
-            let subFontSize = max(16.0, h * 0.030)
-            let subFont = CTFontCreateWithName("HelveticaNeue" as CFString, subFontSize, nil)
-            let subAttrs: [CFString: Any] = [
-                kCTFontAttributeName: subFont,
-                kCTForegroundColorAttributeName: CGColor(red: 0.78, green: 0.80, blue: 0.84, alpha: clampedOpacity * 0.9)
-            ]
-            if let attrSub = CFAttributedStringCreate(nil, subtitle as CFString, subAttrs as CFDictionary) {
-                let line = CTLineCreateWithAttributedString(attrSub)
-                let bounds = CTLineGetBoundsWithOptions(line, [])
-                let x = (w - bounds.width) * 0.5
-                let y = (h - bounds.height) * 0.5 - h * 0.042
-                ctx.textMatrix = .identity
-                ctx.textPosition = CGPoint(x: x, y: y)
-                CTLineDraw(line, ctx)
-            }
-        }
+        ctx.setAlpha(clampedOpacity)
+        ctx.interpolationQuality = .medium
+        ctx.draw(titleOverlay, in: canvasRect)
+        ctx.restoreGState()
     }
 
     // MARK: - Pixel Buffer Helpers
@@ -750,6 +880,7 @@ public final class JourneyVideoExportService: JourneyVideoExporting, Sendable {
         _ pixelBuffer: CVPixelBuffer,
         width: Int,
         height: Int,
+        colorSpace: CGColorSpace,
         draw: (CGContext) -> Void
     ) throws {
         CVPixelBufferLockBaseAddress(pixelBuffer, [])
@@ -759,9 +890,6 @@ public final class JourneyVideoExportService: JourneyVideoExporting, Sendable {
             throw JourneyVideoExportError.pixelBufferPoolUnavailable
         }
         let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else {
-            throw JourneyVideoExportError.pixelBufferPoolUnavailable
-        }
 
         let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue
             | CGImageAlphaInfo.premultipliedFirst.rawValue
@@ -797,6 +925,9 @@ public final class JourneyVideoExportService: JourneyVideoExporting, Sendable {
             throw JourneyVideoExportError.audioMuxFailed("Không tìm thấy luồng video để ghép nhạc.")
         }
         let videoDuration = try await videoAsset.load(.duration)
+        guard videoDuration.isNumeric, videoDuration.seconds > 0 else {
+            throw JourneyVideoExportError.audioMuxFailed("Thời lượng video không hợp lệ.")
+        }
 
         guard let compVideoTrack = composition.addMutableTrack(
             withMediaType: .video,
@@ -815,7 +946,7 @@ public final class JourneyVideoExportService: JourneyVideoExporting, Sendable {
             throw JourneyVideoExportError.audioMuxFailed("Tệp nhạc nền không chứa luồng âm thanh hợp lệ.")
         }
         let audioDuration = try await audioAsset.load(.duration)
-        guard audioDuration.seconds > 0 else {
+        guard audioDuration.isNumeric, audioDuration.seconds > 0.05 else {
             throw JourneyVideoExportError.audioMuxFailed("Thời lượng nhạc nền không hợp lệ.")
         }
 
@@ -831,6 +962,9 @@ public final class JourneyVideoExportService: JourneyVideoExporting, Sendable {
         while cursor < videoDuration {
             let remaining = CMTimeSubtract(videoDuration, cursor)
             let chunkDuration = remaining < audioDuration ? remaining : audioDuration
+            guard chunkDuration.isNumeric, chunkDuration > .zero else {
+                break
+            }
             try compAudioTrack.insertTimeRange(
                 CMTimeRange(start: .zero, duration: chunkDuration),
                 of: sourceAudioTrack,

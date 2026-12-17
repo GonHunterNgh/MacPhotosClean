@@ -6,6 +6,7 @@ public struct LibraryBrowserView: View {
     @Bindable public var viewModel: AppViewModel
 
     @State private var showDeleteConfirm = false
+    @State private var showMobileCLIPPopover = false
 
     private let columns = [
         GridItem(.adaptive(minimum: 155, maximum: 185), spacing: DesignTokens.gridSpacing)
@@ -17,9 +18,15 @@ public struct LibraryBrowserView: View {
 
     public var body: some View {
         let displayedPhotos = viewModel.cachedFilteredLibraryPhotos
+        let trimmedQuery = viewModel.librarySearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
 
         VStack(spacing: 0) {
             topControlsBar(displayedCount: displayedPhotos.count)
+
+            Rectangle()
+                .fill(DesignTokens.hairline)
+                .frame(height: 1)
+            ocrSearchBar
 
             if viewModel.librarySubMode == .category {
                 Rectangle()
@@ -50,6 +57,7 @@ public struct LibraryBrowserView: View {
                                 fileSizeBytes: viewModel.exactFileSize(for: photo),
                                 isSelected: viewModel.selectedLibraryIDs.contains(photo.id),
                                 inPicked: viewModel.isInCurated(photo.id),
+                                matchedOCRSnippet: matchedOCRSnippet(for: photo, query: trimmedQuery),
                                 viewModel: viewModel
                             )
                             .equatable()
@@ -83,15 +91,9 @@ public struct LibraryBrowserView: View {
             }
         } message: {
             Text(
-                "Chuyển \(viewModel.selectedLibraryIDs.count) mục đã chọn (~\(Formatters.fileSize(selectedLibraryBytes))) vào \"Đã xóa gần đây\" trong Apple Photos? Bạn vẫn có thể khôi phục trong 30 ngày."
+                "Chuyển \(viewModel.selectedLibraryIDs.count) mục đã chọn (~\(Formatters.fileSize(viewModel.selectedLibraryBytes))) vào \"Đã xóa gần đây\" trong Apple Photos? Bạn vẫn có thể khôi phục trong 30 ngày."
             )
         }
-    }
-
-    private var selectedLibraryBytes: Int64 {
-        viewModel.allPhotos
-            .filter { viewModel.selectedLibraryIDs.contains($0.id) }
-            .reduce(Int64(0)) { $0 + max(0, viewModel.exactFileSize(for: $1)) }
     }
 
     // MARK: - Top Controls Bar
@@ -112,7 +114,7 @@ public struct LibraryBrowserView: View {
                 .frame(width: 1, height: 18)
 
             HStack(spacing: 6) {
-                Text("Sắp xếp:")
+                Text(viewModel.t("Sắp xếp:", "Sort:"))
                     .font(.callout)
                     .foregroundStyle(DesignTokens.secondaryText)
                 Picker("Sắp xếp", selection: $viewModel.librarySort) {
@@ -128,17 +130,17 @@ public struct LibraryBrowserView: View {
                 .fill(DesignTokens.hairline)
                 .frame(width: 1, height: 18)
 
-            Toggle("Chỉ Video", isOn: $viewModel.libraryVideosOnly)
+            Toggle(viewModel.t("Chỉ Video", "Videos Only"), isOn: $viewModel.libraryVideosOnly)
                 .toggleStyle(.checkbox)
                 .font(.callout)
 
-            Toggle("Chưa thả tim", isOn: $viewModel.libraryUnfavoritedOnly)
+            Toggle(viewModel.t("Chưa thả tim", "Unfavorited"), isOn: $viewModel.libraryUnfavoritedOnly)
                 .toggleStyle(.checkbox)
                 .font(.callout)
 
             Spacer()
 
-            Text("\(displayedCount) mục")
+            Text(viewModel.t("\(displayedCount) mục", "\(displayedCount) items"))
                 .font(.callout.weight(.semibold))
                 .foregroundStyle(DesignTokens.secondaryText)
                 .tabularDigits()
@@ -146,6 +148,114 @@ public struct LibraryBrowserView: View {
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, DesignTokens.barVerticalPadding)
         .background(DesignTokens.panelBackground)
+    }
+
+    // MARK: - OCR & Semantic Search Bar
+
+    private var ocrSearchBar: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                TextField(
+                    viewModel.t(
+                        "Tìm chữ (OCR), cảnh vật (biển, cafe, hóa đơn) hoặc tên người...",
+                        "Search OCR text, scenes (beach, coffee, receipt), or people..."
+                    ),
+                    text: $viewModel.librarySearchQuery
+                )
+                .textFieldStyle(.roundedBorder)
+
+                if !viewModel.librarySearchQuery.isEmpty {
+                    Button {
+                        viewModel.librarySearchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2.weight(.semibold))
+                            .padding(5)
+                            .foregroundStyle(DesignTokens.secondaryText)
+                    }
+                    .buttonStyle(.plain)
+                    .help(viewModel.t("Xóa từ khóa tìm kiếm", "Clear search query"))
+                }
+            }
+            .frame(maxWidth: 460)
+
+            Spacer()
+
+            Button {
+                showMobileCLIPPopover.toggle()
+            } label: {
+                StudioBadge(
+                    viewModel.isMobileCLIPInstalled
+                        ? viewModel.t("MobileCLIP: Sẵn sàng", "MobileCLIP: Ready")
+                        : viewModel.t("MobileCLIP: Tùy chọn", "MobileCLIP: Optional"),
+                    tint: viewModel.isMobileCLIPInstalled ? DesignTokens.keep : DesignTokens.secondaryText
+                )
+            }
+            .buttonStyle(.plain)
+            .popover(isPresented: $showMobileCLIPPopover, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(viewModel.t("Mô hình MobileCLIP tùy chọn", "Optional MobileCLIP Model"))
+                        .font(.headline)
+                    Text(
+                        viewModel.t(
+                            "Tìm kiếm OCR (Tiếng Việt/Anh) và ngữ cảnh cơ bản đã hoạt động sẵn 100% offline. Bạn có thể đặt thêm gói MobileCLIP*.mlmodelc vào thư mục bên dưới để mở rộng tìm kiếm ngữ nghĩa sâu mà không làm nặng bộ cài.",
+                            "Vietnamese/English OCR and built-in scene search work out of the box offline. Optionally drop a MobileCLIP*.mlmodelc bundle into the folder below without bloating the app installer."
+                        )
+                    )
+                    .font(.caption)
+                    .foregroundStyle(DesignTokens.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: 310)
+
+                    Text(viewModel.mobileCLIPFolderURL.path)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(DesignTokens.tertiaryText)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .frame(width: 310, alignment: .leading)
+
+                    HStack {
+                        Spacer()
+                        Button(viewModel.t("Mở thư mục", "Open Folder")) {
+                            showMobileCLIPPopover = false
+                            viewModel.openMobileCLIPFolder()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(14)
+            }
+        }
+        .padding(.horizontal, DesignTokens.barHorizontalPadding)
+        .padding(.vertical, 8)
+        .background(DesignTokens.panelBackground)
+    }
+
+    private func matchedOCRSnippet(for photo: PhotoItem, query: String) -> String? {
+        guard !query.isEmpty, let ocr = photo.ocrText, !ocr.isEmpty else { return nil }
+        let normalizedQuery = query
+            .replacingOccurrences(of: "đ", with: "d")
+            .replacingOccurrences(of: "Đ", with: "d")
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+        let tokens = normalizedQuery.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !tokens.isEmpty else { return nil }
+
+        let lines = ocr
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        for line in lines {
+            let foldedLine = line
+                .replacingOccurrences(of: "đ", with: "d")
+                .replacingOccurrences(of: "Đ", with: "d")
+                .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+            if tokens.contains(where: { foldedLine.contains($0) }) {
+                return line
+            }
+        }
+        return nil
     }
 
     // MARK: - Category Chip Strip
@@ -282,7 +392,7 @@ public struct LibraryBrowserView: View {
                     .tabularDigits()
                 Text("·")
                     .foregroundStyle(DesignTokens.secondaryText)
-                Text("~\(Formatters.fileSize(selectedLibraryBytes))")
+                Text("~\(Formatters.fileSize(viewModel.selectedLibraryBytes))")
                     .font(.callout)
                     .foregroundStyle(DesignTokens.secondaryText)
                     .tabularDigits()
@@ -358,12 +468,13 @@ public struct LibraryBrowserView: View {
             Text("Không có ảnh nào khớp bộ lọc hiện tại")
                 .font(.headline)
                 .foregroundStyle(DesignTokens.primaryText)
-            Button("Đặt lại bộ lọc") {
+            Button(viewModel.t("Đặt lại bộ lọc", "Reset Filters")) {
                 viewModel.librarySubMode = .all
                 viewModel.selectedCategory = nil
                 viewModel.selectedPersonID = nil
                 viewModel.libraryVideosOnly = false
                 viewModel.libraryUnfavoritedOnly = false
+                viewModel.librarySearchQuery = ""
             }
             .buttonStyle(.bordered)
             Spacer()
@@ -383,8 +494,15 @@ private struct LibraryPersonFaceCard: View {
     @State private var faceImage: NSImage?
     @State private var showRenamePopover = false
     @State private var draftName: String = ""
+    private let thumbSize = CGSize(width: 220, height: 220)
 
     var body: some View {
+        let displayImage = faceImage ?? viewModel.cachedFaceThumbnail(
+            for: cluster.representativeAssetID,
+            faceBox: cluster.representativeFaceBox,
+            targetSize: thumbSize
+        )
+
         VStack(spacing: 5) {
             ZStack(alignment: .bottomTrailing) {
                 Button(action: onSelect) {
@@ -393,8 +511,8 @@ private struct LibraryPersonFaceCard: View {
                             .fill(DesignTokens.cardSurface)
                             .frame(width: 80, height: 80)
 
-                        if let faceImage {
-                            Image(nsImage: faceImage)
+                        if let displayImage {
+                            Image(nsImage: displayImage)
                                 .resizable()
                                 .aspectRatio(contentMode: .fill)
                                 .frame(width: 80, height: 80)
@@ -475,11 +593,23 @@ private struct LibraryPersonFaceCard: View {
         }
         .frame(width: 88)
         .task(id: "\(cluster.representativeAssetID)_\(cluster.id)") {
-            faceImage = await viewModel.faceThumbnail(
+            if let cached = viewModel.cachedFaceThumbnail(
                 for: cluster.representativeAssetID,
                 faceBox: cluster.representativeFaceBox,
-                targetSize: CGSize(width: 220, height: 220)
+                targetSize: thumbSize
+            ) {
+                faceImage = cached
+                return
+            }
+            faceImage = nil
+            let loaded = await viewModel.faceThumbnail(
+                for: cluster.representativeAssetID,
+                faceBox: cluster.representativeFaceBox,
+                targetSize: thumbSize
             )
+            if !Task.isCancelled {
+                faceImage = loaded
+            }
         }
     }
 
@@ -500,6 +630,7 @@ private struct LibraryPhotoCell: View, Equatable {
     let fileSizeBytes: Int64
     let isSelected: Bool
     let inPicked: Bool
+    let matchedOCRSnippet: String?
     let viewModel: AppViewModel
 
     nonisolated static func == (lhs: LibraryPhotoCell, rhs: LibraryPhotoCell) -> Bool {
@@ -507,6 +638,7 @@ private struct LibraryPhotoCell: View, Equatable {
             && lhs.fileSizeBytes == rhs.fileSizeBytes
             && lhs.isSelected == rhs.isSelected
             && lhs.inPicked == rhs.inPicked
+            && lhs.matchedOCRSnippet == rhs.matchedOCRSnippet
     }
 
     var body: some View {
@@ -583,17 +715,27 @@ private struct LibraryPhotoCell: View, Equatable {
                 }
             }
 
-            HStack(spacing: 4) {
-                Text(Formatters.dateOnly(photo.creationDate))
-                    .font(.caption2)
-                    .foregroundStyle(DesignTokens.secondaryText)
-                    .lineLimit(1)
-                    .tabularDigits()
-                Spacer(minLength: 4)
-                Text(Formatters.fileSize(fileSizeBytes))
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(DesignTokens.primaryText)
-                    .tabularDigits()
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    Text(Formatters.dateOnly(photo.creationDate))
+                        .font(.caption2)
+                        .foregroundStyle(DesignTokens.secondaryText)
+                        .lineLimit(1)
+                        .tabularDigits()
+                    Spacer(minLength: 4)
+                    Text(Formatters.fileSize(fileSizeBytes))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(DesignTokens.primaryText)
+                        .tabularDigits()
+                }
+
+                if let snippet = matchedOCRSnippet {
+                    Text("OCR: \(snippet)")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(DesignTokens.accent)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
@@ -608,13 +750,15 @@ private struct LibraryPhotoCell: View, Equatable {
                 )
         )
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            viewModel.previewPhoto = photo
-        }
-        .onTapGesture(count: 1) {
-            let shiftPressed = NSEvent.modifierFlags.contains(.shift)
-            viewModel.handleLibraryTileClick(photoID: photo.id, shiftPressed: shiftPressed)
-        }
+        .instantClick(
+            onSingleClick: {
+                let shiftPressed = NSEvent.modifierFlags.contains(.shift)
+                viewModel.handleLibraryTileClick(photoID: photo.id, shiftPressed: shiftPressed)
+            },
+            onDoubleClick: {
+                viewModel.previewPhoto = photo
+            }
+        )
         .contextMenu {
             Button("Tìm ảnh tương tự") {
                 Task { await viewModel.searchSimilar(toAssetID: photo.id) }

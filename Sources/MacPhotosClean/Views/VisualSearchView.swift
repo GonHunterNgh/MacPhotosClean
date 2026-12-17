@@ -66,9 +66,6 @@ public struct VisualSearchView: View {
             }
         }
         .background(DesignTokens.canvasBackground)
-        .onChange(of: viewModel.visualSearchThreshold) { _, _ in
-            Task { await viewModel.rerunVisualSearchWithCurrentThreshold() }
-        }
         .alert("Xác nhận chuyển vào Đã xóa gần đây", isPresented: $showDeleteConfirm) {
             Button("Hủy", role: .cancel) {}
             Button("Chuyển \(viewModel.selectedVisualSearchIDs.count) ảnh", role: .destructive) {
@@ -134,26 +131,31 @@ public struct VisualSearchView: View {
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
-                        Text("Tìm kiếm bằng hình ảnh")
+                        Text(viewModel.t("Tìm kiếm bằng hình ảnh", "Reverse Visual Search"))
                             .font(.headline)
                             .foregroundStyle(DesignTokens.primaryText)
                         if viewModel.visualSearchQueryAssetID != nil {
-                            StudioBadge("Từ Thư viện", tint: DesignTokens.accent)
+                            StudioBadge(viewModel.t("Từ Thư viện", "From Library"), tint: DesignTokens.accent)
                         } else if viewModel.visualSearchQueryImage != nil {
-                            StudioBadge("Từ máy tính", tint: DesignTokens.accentViolet)
+                            StudioBadge(viewModel.t("Từ máy tính", "From Disk"), tint: DesignTokens.accentViolet)
                         }
                     }
 
-                    Text("Kéo thả ảnh vào khung bên trái, chọn ảnh từ máy, hoặc chuột phải ảnh bất kỳ để tìm ảnh tương tự.")
-                        .font(.caption)
-                        .foregroundStyle(DesignTokens.secondaryText)
-                        .lineLimit(2)
+                    Text(
+                        viewModel.t(
+                            "Kéo thả ảnh vào khung bên trái, chọn ảnh từ máy, hoặc chuột phải ảnh bất kỳ để tìm ảnh tương tự.",
+                            "Drop an image on the left, choose one from disk, or right-click any photo to find visually similar matches."
+                        )
+                    )
+                    .font(.caption)
+                    .foregroundStyle(DesignTokens.secondaryText)
+                    .lineLimit(2)
 
                     HStack(spacing: 8) {
                         Button {
                             chooseQueryImageFromDisk()
                         } label: {
-                            Text("Chọn ảnh từ máy...")
+                            Text(viewModel.t("Chọn ảnh từ máy...", "Choose Image..."))
                                 .font(.caption.weight(.semibold))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
@@ -163,7 +165,7 @@ public struct VisualSearchView: View {
                         .buttonStyle(.plain)
 
                         if hasActiveQuery {
-                            Button("Xóa ảnh mẫu") {
+                            Button(viewModel.t("Xóa ảnh mẫu", "Clear Query")) {
                                 viewModel.visualSearchQueryImage = nil
                                 viewModel.visualSearchQueryAssetID = nil
                                 viewModel.visualSearchMatches = []
@@ -195,8 +197,15 @@ public struct VisualSearchView: View {
                         .font(.caption2)
                         .foregroundStyle(DesignTokens.tertiaryText)
                         .tabularDigits()
-                    Slider(value: $viewModel.visualSearchThreshold, in: 0.50...0.95, step: 0.01)
-                        .frame(width: 196)
+                    Slider(
+                        value: Binding(
+                            get: { viewModel.visualSearchThreshold },
+                            set: { viewModel.scheduleVisualSearchThresholdUpdate($0) }
+                        ),
+                        in: 0.50...0.95,
+                        step: 0.01
+                    )
+                    .frame(width: 196)
                     Text("95%")
                         .font(.caption2)
                         .foregroundStyle(DesignTokens.tertiaryText)
@@ -341,7 +350,7 @@ public struct VisualSearchView: View {
                     .foregroundStyle(DesignTokens.secondaryText)
                 if viewModel.visualSearchThreshold > 0.55 {
                     Button("Hạ ngưỡng xuống 55%") {
-                        viewModel.visualSearchThreshold = 0.55
+                        viewModel.scheduleVisualSearchThresholdUpdate(0.55)
                     }
                     .buttonStyle(.bordered)
                 }
@@ -518,12 +527,14 @@ private struct VisualSearchMatchCell: View, Equatable {
                 )
         )
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            viewModel.previewPhoto = match.photo
-        }
-        .onTapGesture(count: 1) {
-            viewModel.toggleVisualSearchSelection(match.id)
-        }
+        .instantClick(
+            onSingleClick: {
+                viewModel.toggleVisualSearchSelection(match.id)
+            },
+            onDoubleClick: {
+                viewModel.previewPhoto = match.photo
+            }
+        )
         .contextMenu {
             Button("Tìm ảnh giống ảnh này") {
                 Task { await viewModel.searchSimilar(toAssetID: match.photo.id) }

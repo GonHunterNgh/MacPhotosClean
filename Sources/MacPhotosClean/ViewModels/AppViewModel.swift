@@ -1,5 +1,6 @@
 import Foundation
 @preconcurrency import AppKit
+import ImageIO
 import Observation
 import MacPhotosCore
 
@@ -7,6 +8,7 @@ public enum AppTab: String, CaseIterable, Identifiable, Sendable {
     case library
     case people
     case visualSearch
+    case storage
     case junk
     case similar
     case compression
@@ -15,14 +17,19 @@ public enum AppTab: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 
     public var title: String {
+        title(lang: .vi)
+    }
+
+    public func title(lang: AppLanguage) -> String {
         switch self {
-        case .library: return "Thư viện"
-        case .people: return "Chọn People"
-        case .visualSearch: return "Tìm ảnh tương tự"
-        case .junk: return "Dọn rác"
-        case .similar: return "Ảnh tương tự"
-        case .compression: return "Nén & Tiết kiệm"
-        case .storyPicker: return "Chọn ảnh & Video"
+        case .library: return L("Thư viện", "Library", lang: lang)
+        case .people: return L("Chọn People", "People", lang: lang)
+        case .visualSearch: return L("Tìm ảnh tương tự", "Visual Search", lang: lang)
+        case .storage: return L("Dung lượng", "Storage", lang: lang)
+        case .junk: return L("Dọn rác", "Junk Cleaner", lang: lang)
+        case .similar: return L("Ảnh tương tự", "Similar Photos", lang: lang)
+        case .compression: return L("Nén & Tiết kiệm", "Compression", lang: lang)
+        case .storyPicker: return L("Chọn ảnh & Video", "Story & Video", lang: lang)
         }
     }
 
@@ -31,6 +38,7 @@ public enum AppTab: String, CaseIterable, Identifiable, Sendable {
         case .library: return "photo.on.rectangle"
         case .people: return "person.2.crop.square.stack"
         case .visualSearch: return "magnifyingglass"
+        case .storage: return "internaldrive"
         case .junk: return "trash"
         case .similar: return "square.stack.3d.up"
         case .compression: return "arrow.down.right.and.arrow.up.left"
@@ -59,8 +67,18 @@ public enum CompressionFilter: String, CaseIterable, Identifiable, Sendable {
     case all = "Tất cả"
     case videos = "Video nặng"
     case photos = "Ảnh nặng"
+    case livePhotos = "Live Photos"
 
     public var id: String { rawValue }
+
+    public func title(lang: AppLanguage) -> String {
+        switch self {
+        case .all: return L("Tất cả", "All", lang: lang)
+        case .videos: return L("Video nặng", "Large Videos", lang: lang)
+        case .photos: return L("Ảnh nặng", "Large Photos", lang: lang)
+        case .livePhotos: return "Live Photos"
+        }
+    }
 }
 
 public enum ScopeOption: Hashable, Identifiable, Sendable {
@@ -69,6 +87,7 @@ public enum ScopeOption: Hashable, Identifiable, Sendable {
     case lastYear
     case allPhotos
     case album(id: String, title: String)
+    case folder(URL)
 
     public var id: String {
         switch self {
@@ -77,16 +96,22 @@ public enum ScopeOption: Hashable, Identifiable, Sendable {
         case .lastYear: return "days_365"
         case .allPhotos: return "all"
         case .album(let id, _): return "album_\(id)"
+        case .folder(let url): return "folder_\(url.standardizedFileURL.path)"
         }
     }
 
     public var label: String {
+        label(lang: .vi)
+    }
+
+    public func label(lang: AppLanguage) -> String {
         switch self {
-        case .last30Days: return "30 ngày gần đây"
-        case .last90Days: return "90 ngày gần đây"
-        case .lastYear: return "1 năm gần đây"
-        case .allPhotos: return "Tất cả ảnh"
+        case .last30Days: return L("30 ngày gần đây", "Last 30 Days", lang: lang)
+        case .last90Days: return L("90 ngày gần đây", "Last 90 Days", lang: lang)
+        case .lastYear: return L("1 năm gần đây", "Last 1 Year", lang: lang)
+        case .allPhotos: return L("Tất cả ảnh", "All Photos", lang: lang)
         case .album(_, let title): return "Album: \(title)"
+        case .folder(let url): return L("Thư mục: \(url.lastPathComponent)", "Folder: \(url.lastPathComponent)", lang: lang)
         }
     }
 
@@ -97,6 +122,7 @@ public enum ScopeOption: Hashable, Identifiable, Sendable {
         case .lastYear: return .lastDays(365)
         case .allPhotos: return .allPhotos
         case .album(let id, let title): return .album(id: id, title: title)
+        case .folder(let url): return .folder(url)
         }
     }
 }
@@ -110,25 +136,29 @@ public enum SimilarityPreset: String, CaseIterable, Identifiable, Sendable {
 
     public var threshold: Float {
         switch self {
-        case .tight: return 0.45
-        case .medium: return 0.65
-        case .wide: return 0.85
+        case .tight: return 0.22
+        case .medium: return 0.34
+        case .wide: return 0.46
         }
     }
 
     public var label: String {
         switch self {
-        case .tight: return "Chặt (rất giống)"
-        case .medium: return "Vừa (khuyên dùng)"
-        case .wide: return "Rộng (cùng bối cảnh)"
+        case .tight: return "Chặt (trùng y hệt)"
+        case .medium: return "Vừa (chụp liên tiếp)"
+        case .wide: return "Rộng (cùng góc chụp)"
         }
     }
 
     public var shortLabel: String {
+        shortLabel(lang: .vi)
+    }
+
+    public func shortLabel(lang: AppLanguage) -> String {
         switch self {
-        case .tight: return "Chặt"
-        case .medium: return "Vừa"
-        case .wide: return "Rộng"
+        case .tight: return L("Chặt", "Tight", lang: lang)
+        case .medium: return L("Vừa", "Medium", lang: lang)
+        case .wide: return L("Rộng", "Wide", lang: lang)
         }
     }
 }
@@ -156,6 +186,14 @@ public enum JunkFilter: Hashable, Identifiable, Sendable {
     }
 }
 
+public enum JunkPeopleFilter: String, CaseIterable, Identifiable, Sendable {
+    case all = "Tất cả"
+    case nonPeopleOnly = "Không có người"
+    case peopleOnly = "Có khuôn mặt"
+
+    public var id: String { rawValue }
+}
+
 public enum SimilarViewMode: String, CaseIterable, Identifiable, Sendable {
     case allGroups = "Toàn bộ nhóm"
     case focus = "Từng nhóm"
@@ -167,6 +205,15 @@ public enum SimilarGroupFilter: String, CaseIterable, Identifiable, Sendable {
     case all = "Tất cả"
     case withFaces = "Có khuôn mặt"
     case withClosedEyes = "Có ảnh nhắm mắt"
+
+    public var id: String { rawValue }
+}
+
+public enum StoryOrderMode: String, CaseIterable, Identifiable, Sendable {
+    case oldestFirst = "Cũ → Mới"
+    case newestFirst = "Mới → Cũ"
+    case bestFirst = "Đẹp nhất"
+    case shuffled = "Xáo trộn"
 
     public var id: String { rawValue }
 }
@@ -188,9 +235,28 @@ public struct ExportSummary: Equatable, Sendable {
 }
 
 public enum Formatters {
+    private static let byteCountStyle = ByteCountFormatStyle(style: .file)
+
+    private static let dateTimeStyle = Date.FormatStyle.dateTime
+        .day(.twoDigits)
+        .month(.twoDigits)
+        .year()
+        .hour(.twoDigits(amPM: .omitted))
+        .minute(.twoDigits)
+
+    private static let dateOnlyStyle = Date.FormatStyle.dateTime
+        .day(.twoDigits)
+        .month(.twoDigits)
+        .year()
+
+    private static let timeOnlyStyle = Date.FormatStyle.dateTime
+        .hour(.twoDigits(amPM: .omitted))
+        .minute(.twoDigits)
+        .second(.twoDigits)
+
     public static func fileSize(_ bytes: Int64) -> String {
         guard bytes > 0 else { return "—" }
-        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        return bytes.formatted(byteCountStyle)
     }
 
     public static func duration(_ seconds: TimeInterval) -> String {
@@ -202,34 +268,17 @@ public enum Formatters {
 
     public static func dateTime(_ date: Date?) -> String {
         guard let date else { return "Không rõ ngày" }
-        return date.formatted(
-            .dateTime
-                .day(.twoDigits)
-                .month(.twoDigits)
-                .year()
-                .hour(.twoDigits(amPM: .omitted))
-                .minute(.twoDigits)
-        )
+        return date.formatted(dateTimeStyle)
     }
 
     public static func dateOnly(_ date: Date?) -> String {
         guard let date else { return "Không rõ ngày" }
-        return date.formatted(
-            .dateTime
-                .day(.twoDigits)
-                .month(.twoDigits)
-                .year()
-        )
+        return date.formatted(dateOnlyStyle)
     }
 
     public static func timeOnly(_ date: Date?) -> String {
         guard let date else { return "—" }
-        return date.formatted(
-            .dateTime
-                .hour(.twoDigits(amPM: .omitted))
-                .minute(.twoDigits)
-                .second(.twoDigits)
-        )
+        return date.formatted(timeOnlyStyle)
     }
 }
 
@@ -243,36 +292,87 @@ public final class AppViewModel {
         static let similarityPreset = "macphotosclean.lastSimilarityPreset"
         static let includeCrossDayDuplicates = "macphotosclean.includeCrossDayDuplicates"
         static let pickedAlbumName = "macphotosclean.pickedAlbumName"
+        static let appLanguage = "macphotosclean.appLanguage"
+        static let autoMarkRule = "macphotosclean.autoMarkRule"
+        static let mergeMetadataOnDelete = "macphotosclean.mergeMetadataOnDelete"
+    }
+
+    public static let reviewAlbumTitle = "MacPhotosClean - Review"
+
+    private struct InFlightImageEntry {
+        let id = UUID()
+        let task: Task<NSImage?, Never>
+        var waiters: Int
+    }
+
+    @MainActor
+    private final class WaiterReleaseToken {
+        private var released = false
+        private let onRelease: @MainActor () -> Void
+
+        init(onRelease: @escaping @MainActor () -> Void) {
+            self.onRelease = onRelease
+        }
+
+        func release() {
+            guard !released else { return }
+            released = true
+            onRelease()
+        }
     }
 
     @ObservationIgnored private let photoLibrary: PhotoLibraryProviding
+    @ObservationIgnored private let folderScanner: FolderScannerService
     @ObservationIgnored private let cacheStore: any AnalysisCaching
     @ObservationIgnored private let analyzer: VisionAnalyzing
     @ObservationIgnored private let compressor: any MediaCompressing
     @ObservationIgnored private let videoExporter: any JourneyVideoExporting
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let thumbnailCache: NSCache<NSString, NSImage>
-    @ObservationIgnored private var inFlightThumbnails: [String: Task<NSImage?, Never>] = [:]
+    @ObservationIgnored private var inFlightThumbnails: [String: InFlightImageEntry] = [:]
+    @ObservationIgnored private var folderURLByID: [String: URL] = [:]
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var visualSearchTask: Task<[VisualSearchMatch], Never>?
+    @ObservationIgnored private var visualDebounceTask: Task<Void, Never>?
     @ObservationIgnored private var peopleMatchTask: Task<[VisualSearchMatch], Never>?
+    @ObservationIgnored private var peopleDebounceTask: Task<Void, Never>?
     @ObservationIgnored private var compressionTask: Task<Void, Never>?
+    @ObservationIgnored private var compressionPreviewTask: Task<Void, Never>?
     @ObservationIgnored private var videoExportTask: Task<Void, Never>?
+    @ObservationIgnored private var libraryObserverTask: Task<Void, Never>?
+    @ObservationIgnored private var liveSyncDebounceTask: Task<Void, Never>?
     @ObservationIgnored private var toastDismissTask: Task<Void, Never>?
+    @ObservationIgnored private var scanGeneration: UInt64 = 0
+    @ObservationIgnored private var videoExportGeneration: UInt64 = 0
+    @ObservationIgnored private var peopleMatchGeneration: UInt64 = 0
+    @ObservationIgnored private var visualSearchGeneration: UInt64 = 0
+    @ObservationIgnored private var compressionPreviewGeneration: UInt64 = 0
     @ObservationIgnored private var didBootstrapThisSession = false
     @ObservationIgnored private var isAdjustingScopeInternally = false
+    @ObservationIgnored private var isLoadingPreferences = false
     @ObservationIgnored private var similarLastClickedByGroup: [UUID: String] = [:]
     @ObservationIgnored private var didLoadExactCompressionSizes = false
     @ObservationIgnored private var cachedFaceCropsByAsset: [String: [FaceCropRecord]] = [:]
 
     // MARK: - Auth & Configuration
     public var authStatus: PhotoAuthStatus = .notDetermined
+    public var appLanguage: AppLanguage = .vi {
+        didSet {
+            if !isLoadingPreferences {
+                defaults.set(appLanguage.rawValue, forKey: PrefKey.appLanguage)
+            }
+        }
+    }
     public var albums: [AlbumInfo] = []
     public var emptyAlbums: [AlbumInfo] = []
+    public var externalFolderURL: URL?
     public var selectedScope: ScopeOption = .last30Days
     public var similarityPreset: SimilarityPreset = .medium
     public var includeCrossDayDuplicates: Bool = false
     public var selectedTab: AppTab = .library
+
+    // MARK: - Storage Insights
+    public var storageBreakdown: StorageBreakdown?
 
     // MARK: - Persistent Cache State
     public var cacheStats: CacheStats = CacheStats(entryCount: 0, databaseSizeBytes: 0)
@@ -287,8 +387,13 @@ public final class AppViewModel {
     // MARK: - Library Browser Tab (0ms cached filtering)
     public var allPhotos: [PhotoItem] = []
     public var personClusters: [PersonCluster] = []
+    public var cachedEffectivePersonClusters: [PersonCluster] = []
+    public var cachedLibraryCountsByCategory: [PhotoCategory: Int] = [:]
     public var cachedFilteredLibraryPhotos: [PhotoItem] = []
-    public var selectedLibraryIDs: Set<String> = []
+    public var selectedLibraryIDs: Set<String> = [] {
+        didSet { rebuildSelectedLibraryBytes() }
+    }
+    public var selectedLibraryBytes: Int64 = 0
     public var libraryLastClickedID: String?
     public var librarySubMode: LibrarySubMode = .all {
         didSet { if oldValue != librarySubMode { rebuildFilteredLibraryPhotos() } }
@@ -308,33 +413,77 @@ public final class AppViewModel {
     public var libraryUnfavoritedOnly: Bool = false {
         didSet { if oldValue != libraryUnfavoritedOnly { rebuildFilteredLibraryPhotos() } }
     }
+    public var librarySearchQuery: String = "" {
+        didSet { if oldValue != librarySearchQuery { rebuildFilteredLibraryPhotos() } }
+    }
 
-    // MARK: - Interactive People Linker ("Chọn People": A -> A+B -> A+B+C)
+    // MARK: - Interactive People Linker ("Chọn People": A -> A+B -> A+B+C + Contrastive Negatives)
     public var savedPeople: [SavedPersonGroup] = []
     public var allFaceCandidates: [FaceCandidateCard] = []
+    public var showSoloFaceCandidates: Bool = false
     public var isLoadingFaceCandidates: Bool = false
     public var activePersonGroupID: String?
     public var activePersonName: String = ""
     public var activePersonSeeds: [FaceSeed] = []
+    public var activePersonNegativeSeeds: [FaceSeed] = []
+    public var activePersonSoloOnly: Bool = false
+    public var activePersonHideTinyFaces: Bool = false
     public var activePersonIncludedIDs: Set<String> = []
     public var activePersonExcludedIDs: Set<String> = []
-    public var activePersonThreshold: Float = 0.42
+    public var activePersonThreshold: Float = 0.48
     public var activePersonMatches: [VisualSearchMatch] = []
     public var unmatchedPhotosWithFaces: [PhotoItem] = []
     public var isMatchingPeople: Bool = false
 
-    // MARK: - Junk Tab
+    // MARK: - Junk Tab (Cached)
     public var junkItems: [JunkItem] = []
-    public var selectedJunkIDs: Set<String> = []
-    public var junkFilter: JunkFilter = .all
+    public var cachedFilteredJunkItems: [JunkItem] = []
+    public var cachedJunkCountsByCategory: [JunkCategory: Int] = [:]
+    public var cachedNonPeopleJunkCount: Int = 0
+    public var cachedSelectedJunkBytes: Int64 = 0
+    public var selectedJunkIDs: Set<String> = [] {
+        didSet { rebuildSelectedJunkBytes() }
+    }
+    public var junkFilter: JunkFilter = .all {
+        didSet { if oldValue != junkFilter { rebuildJunkCaches() } }
+    }
+    public var junkPeopleFilter: JunkPeopleFilter = .all {
+        didSet { if oldValue != junkPeopleFilter { rebuildJunkCaches() } }
+    }
     public var focusedJunkID: String?
+    public var junkLastClickedID: String?
 
-    // MARK: - Similar Picker Tab
+    // MARK: - Similar Picker Tab (Cached)
     public var similarGroups: [SimilarGroup] = []
+    public var cachedFilteredSimilarGroups: [SimilarGroup] = []
+    public var cachedSimilarGroupIndexByID: [UUID: Int] = [:]
+    public var cachedSimilarGroupCounts: [SimilarGroupFilter: Int] = [:]
+    public var cachedAllGroupsSummary: (keptCount: Int, deleteCount: Int, freedBytes: Int64) = (0, 0, 0)
     public var similarViewMode: SimilarViewMode = .allGroups
-    public var similarGroupFilter: SimilarGroupFilter = .all
+    public var similarGroupFilter: SimilarGroupFilter = .all {
+        didSet { if oldValue != similarGroupFilter { rebuildFilteredSimilarGroups() } }
+    }
+    public var autoMarkRule: AutoMarkRule = .bestQuality {
+        didSet {
+            if !isLoadingPreferences {
+                defaults.set(autoMarkRule.rawValue, forKey: PrefKey.autoMarkRule)
+                if oldValue != autoMarkRule {
+                    reapplyAutoMarkRule()
+                }
+            }
+        }
+    }
+    public var mergeMetadataOnDelete: Bool = true {
+        didSet {
+            if !isLoadingPreferences {
+                defaults.set(mergeMetadataOnDelete, forKey: PrefKey.mergeMetadataOnDelete)
+            }
+        }
+    }
     public var currentGroupIndex: Int = 0
-    public var keptSelectionByGroup: [UUID: Set<String>] = [:]
+    public var keptSelectionByGroup: [UUID: Set<String>] = [:] {
+        didSet { rebuildAllGroupsSelectionSummary() }
+    }
     public var highlightedPhotoIndex: Int = 0
     public var totalGroupsAtScanStart: Int = 0
     public var resolvedGroupsCount: Int = 0
@@ -347,18 +496,30 @@ public final class AppViewModel {
     public var isSearchingVisual: Bool = false
     public var selectedVisualSearchIDs: Set<String> = []
 
-    // MARK: - Compression Tab
-    public var compressionFilter: CompressionFilter = .all
-    public var compressionPreset: CompressionPreset = .balanced
-    public var skipLivePhotosInCompression: Bool = true
+    // MARK: - Compression Tab (Cached)
+    public var compressionFilter: CompressionFilter = .all {
+        didSet { if oldValue != compressionFilter { rebuildCompressionCaches() } }
+    }
+    public var compressionPreset: CompressionPreset = .balanced {
+        didSet { if oldValue != compressionPreset { rebuildCompressionSavings() } }
+    }
+    public var skipLivePhotosInCompression: Bool = true {
+        didSet { if oldValue != skipLivePhotosInCompression { rebuildCompressionSavings() } }
+    }
     public var compressionCandidates: [PhotoItem] = []
+    public var cachedFilteredCompressionCandidates: [PhotoItem] = []
+    public var cachedCompressionCounts: [CompressionFilter: Int] = [:]
+    public var cachedCompressionSavings: (originalBytes: Int64, estimatedBytes: Int64, savedBytes: Int64) = (0, 0, 0)
     public var exactFileSizesByID: [String: Int64] = [:]
-    public var selectedCompressionIDs: Set<String> = []
+    public var selectedCompressionIDs: Set<String> = [] {
+        didSet { rebuildCompressionSavings() }
+    }
     public var isLoadingCompressionSizes: Bool = false
     public var isCompressing: Bool = false
     public var compressionProgress: CompressionBatchProgress?
     public var compressionPreview: CompressionPreviewResult?
     public var compressionPreviewOriginalImage: NSImage?
+    public var compressionPreviewCompressedImage: NSImage?
     public var isLoadingCompressionPreview: Bool = false
     public var lastCompressionResult: CompressionBatchResult?
 
@@ -366,10 +527,12 @@ public final class AppViewModel {
     public var pickedAlbumName: String = "Best Moments"
     public var storyPickedIDs: Set<String> = []
     public var storyPickedPhotos: [PhotoItem] = []
+    public var storyOrderMode: StoryOrderMode = .oldestFirst
     public var storySelectedPersonIDs: Set<String> = []
     public var storyPeopleMatchMode: PeopleMatchMode = .allSelected
     public var storyTargetCount: Int = 30
     public var storyExcludeClosedEyes: Bool = true
+    public var storyIncludeSameTripPhotos: Bool = true
     public var storyVideoSecondsPerPhoto: Double = 3.0
     public var storyVideoEnableKenBurns: Bool = true
     public var storyVideoShowDate: Bool = true
@@ -396,6 +559,7 @@ public final class AppViewModel {
 
     public init(
         photoLibrary: PhotoLibraryProviding = PhotoLibraryService(),
+        folderScanner: FolderScannerService = FolderScannerService(),
         cacheStore: any AnalysisCaching = AnalysisCacheStore(),
         analyzer: VisionAnalyzing? = nil,
         compressor: any MediaCompressing = MediaCompressionService(),
@@ -403,6 +567,7 @@ public final class AppViewModel {
         defaults: UserDefaults = .standard
     ) {
         self.photoLibrary = photoLibrary
+        self.folderScanner = folderScanner
         self.cacheStore = cacheStore
         self.analyzer = analyzer ?? VisionAnalyzerService(cache: cacheStore)
         self.compressor = compressor
@@ -418,9 +583,81 @@ public final class AppViewModel {
         loadPersistedPreferences()
     }
 
+    // MARK: - Localization & v8 Helpers
+
+    public func t(_ vi: String, _ en: String) -> String {
+        L(vi, en, lang: appLanguage)
+    }
+
+    public var isFolderScope: Bool {
+        if case .folder = selectedScope { return true }
+        return false
+    }
+
+    public var isMobileCLIPInstalled: Bool {
+        VisionAnalyzerService.isMobileCLIPInstalled
+    }
+
+    public var mobileCLIPFolderURL: URL {
+        VisionAnalyzerService.optionalMobileCLIPDirectory
+    }
+
+    public func openMobileCLIPFolder() {
+        let dir = mobileCLIPFolderURL
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(dir)
+    }
+
+    public func openExternalFolder(_ url: URL) {
+        externalFolderURL = url
+        selectedScope = .folder(url)
+        startScan()
+    }
+
+    public func jumpToStorageCategory(_ categoryID: String) {
+        switch categoryID {
+        case "videos":
+            compressionFilter = .videos
+            selectedTab = .compression
+            Task { await loadCompressionCandidatesIfNeeded() }
+        case "livePhotos":
+            compressionFilter = .livePhotos
+            selectedTab = .compression
+            Task { await loadCompressionCandidatesIfNeeded() }
+        case "screenshots":
+            junkFilter = .category(.screenshot)
+            selectedTab = .junk
+        case "duplicates":
+            selectedTab = .similar
+        case "blurry":
+            junkFilter = .category(.blurryOrLowQuality)
+            selectedTab = .junk
+        case "raw":
+            librarySubMode = .all
+            librarySort = .largest
+            selectedTab = .library
+        default:
+            selectedTab = .library
+        }
+    }
+
     // MARK: - Preference Persistence
 
     private func loadPersistedPreferences() {
+        isLoadingPreferences = true
+        defer { isLoadingPreferences = false }
+
+        if let rawLang = defaults.string(forKey: PrefKey.appLanguage),
+           let lang = AppLanguage(rawValue: rawLang) {
+            appLanguage = lang
+        }
+        if let rawRule = defaults.string(forKey: PrefKey.autoMarkRule),
+           let rule = AutoMarkRule(rawValue: rawRule) {
+            autoMarkRule = rule
+        }
+        if defaults.object(forKey: PrefKey.mergeMetadataOnDelete) != nil {
+            mergeMetadataOnDelete = defaults.bool(forKey: PrefKey.mergeMetadataOnDelete)
+        }
         if let rawPreset = defaults.string(forKey: PrefKey.similarityPreset),
            let preset = SimilarityPreset(rawValue: rawPreset) {
             similarityPreset = preset
@@ -474,13 +711,16 @@ public final class AppViewModel {
             defaults.set("album", forKey: PrefKey.scopeKind)
             defaults.set(id, forKey: PrefKey.scopeAlbumID)
             defaults.set(title, forKey: PrefKey.scopeAlbumTitle)
+        case .folder:
+            // Do not overwrite last Photos scope when browsing a transient external folder.
+            break
         }
     }
 
     /// Re-clusters instantly from SQLite cache when user changes similarity sensitivity or cross-day toggle.
     public func handleScanOptionChanged() {
         persistScanPreferences()
-        guard didBootstrapThisSession, hasScannedOnce, !isScanning, isAuthorized else { return }
+        guard didBootstrapThisSession, hasScannedOnce, !isScanning, (isAuthorized || isFolderScope) else { return }
         startScan()
     }
 
@@ -495,8 +735,26 @@ public final class AppViewModel {
         return trimmed.isEmpty ? "Best Moments" : trimmed
     }
 
+    public var faceEngineLabel: String {
+        FaceIdentityService.shared.isModelAvailable
+            ? FaceIdentityService.shared.modelDisplayName
+            : "Apple Vision Fallback"
+    }
+
+    public var displayedFaceCandidates: [FaceCandidateCard] {
+        if showSoloFaceCandidates {
+            return allFaceCandidates
+        }
+        let multiPhoto = allFaceCandidates.filter { $0.photoCount >= 2 }
+        return multiPhoto.isEmpty ? allFaceCandidates : multiPhoto
+    }
+
     /// Saved custom people appear FIRST (with exact user-linked matches & names), followed by auto-detected micro-clusters.
     public var effectivePersonClusters: [PersonCluster] {
+        cachedEffectivePersonClusters
+    }
+
+    public func rebuildEffectivePersonClusters() {
         var combined: [PersonCluster] = []
         var savedIDs: Set<String> = []
         let validPhotoIDs = Set(allPhotos.map(\.id))
@@ -523,13 +781,40 @@ public final class AppViewModel {
         for cluster in personClusters where !savedIDs.contains(cluster.id) {
             combined.append(cluster)
         }
-        return combined
+        cachedEffectivePersonClusters = combined
     }
 
     // MARK: Library Computed (0ms Cached)
 
     public var filteredLibraryPhotos: [PhotoItem] {
         cachedFilteredLibraryPhotos
+    }
+
+    public func rebuildLibraryCategoryCounts() {
+        var counts: [PhotoCategory: Int] = [:]
+        for item in allPhotos {
+            if item.categories.isEmpty {
+                let fallback: PhotoCategory = item.isVideo ? .video : .other
+                counts[fallback, default: 0] += 1
+            } else {
+                for cat in item.categories {
+                    counts[cat, default: 0] += 1
+                }
+            }
+        }
+        cachedLibraryCountsByCategory = counts
+    }
+
+    public func rebuildSelectedLibraryBytes() {
+        guard !selectedLibraryIDs.isEmpty else {
+            selectedLibraryBytes = 0
+            return
+        }
+        var total: Int64 = 0
+        for item in allPhotos where selectedLibraryIDs.contains(item.id) {
+            total += max(0, exactFileSize(for: item))
+        }
+        selectedLibraryBytes = total
     }
 
     public func rebuildFilteredLibraryPhotos() {
@@ -549,7 +834,7 @@ public final class AppViewModel {
             }
         case .people:
             if let personID = selectedPersonID,
-               let cluster = effectivePersonClusters.first(where: { $0.id == personID }) {
+               let cluster = cachedEffectivePersonClusters.first(where: { $0.id == personID }) {
                 let idSet = Set(cluster.assetIDs)
                 result = result.filter { idSet.contains($0.id) }
             }
@@ -560,6 +845,15 @@ public final class AppViewModel {
         }
         if libraryUnfavoritedOnly {
             result = result.filter { !$0.isFavorite }
+        }
+
+        let trimmedQuery = librarySearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedQuery.isEmpty {
+            result = VisionAnalyzerService.searchPhotos(
+                query: trimmedQuery,
+                in: result,
+                personClusters: cachedEffectivePersonClusters
+            )
         }
 
         switch librarySort {
@@ -575,26 +869,21 @@ public final class AppViewModel {
     }
 
     public func libraryCount(for category: PhotoCategory) -> Int {
-        allPhotos.reduce(into: 0) { count, item in
-            let matches: Bool
-            if item.categories.isEmpty {
-                matches = item.isVideo ? (category == .video) : (category == .other)
-            } else {
-                matches = item.categories.contains(category)
-            }
-            if matches { count += 1 }
-        }
+        cachedLibraryCountsByCategory[category] ?? 0
     }
 
-    // MARK: Junk Computed
+    // MARK: Junk Computed (0ms Cached)
+
+    public func isNonPeopleJunk(_ item: JunkItem) -> Bool {
+        !item.photo.hasFaces && !item.photo.categories.contains(.people)
+    }
 
     public var filteredJunkItems: [JunkItem] {
-        switch junkFilter {
-        case .all:
-            return junkItems
-        case .category(let cat):
-            return junkItems.filter { $0.category == cat }
-        }
+        cachedFilteredJunkItems
+    }
+
+    public var nonPeopleJunkCount: Int {
+        cachedNonPeopleJunkCount
     }
 
     public func junkCount(for filter: JunkFilter) -> Int {
@@ -602,17 +891,63 @@ public final class AppViewModel {
         case .all:
             return junkItems.count
         case .category(let cat):
-            return junkItems.filter { $0.category == cat }.count
+            return cachedJunkCountsByCategory[cat] ?? 0
         }
     }
 
     public var selectedJunkBytes: Int64 {
-        junkItems
-            .filter { selectedJunkIDs.contains($0.id) }
-            .reduce(Int64(0)) { $0 + max(0, $1.photo.estimatedFileSize) }
+        cachedSelectedJunkBytes
     }
 
-    // MARK: Similar Computed
+    public func rebuildJunkCaches() {
+        var catCounts: [JunkCategory: Int] = [:]
+        var byCategory: [JunkItem] = []
+        var nonPeopleCount = 0
+
+        for item in junkItems {
+            catCounts[item.category, default: 0] += 1
+            let matchesCat: Bool
+            switch junkFilter {
+            case .all:
+                matchesCat = true
+            case .category(let cat):
+                matchesCat = (item.category == cat)
+            }
+            if matchesCat {
+                byCategory.append(item)
+                if isNonPeopleJunk(item) {
+                    nonPeopleCount += 1
+                }
+            }
+        }
+
+        cachedJunkCountsByCategory = catCounts
+        cachedNonPeopleJunkCount = nonPeopleCount
+
+        switch junkPeopleFilter {
+        case .all:
+            cachedFilteredJunkItems = byCategory
+        case .nonPeopleOnly:
+            cachedFilteredJunkItems = byCategory.filter { isNonPeopleJunk($0) }
+        case .peopleOnly:
+            cachedFilteredJunkItems = byCategory.filter { !isNonPeopleJunk($0) }
+        }
+        rebuildSelectedJunkBytes()
+    }
+
+    public func rebuildSelectedJunkBytes() {
+        guard !selectedJunkIDs.isEmpty else {
+            cachedSelectedJunkBytes = 0
+            return
+        }
+        var total: Int64 = 0
+        for item in junkItems where selectedJunkIDs.contains(item.id) {
+            total += max(0, item.photo.estimatedFileSize)
+        }
+        cachedSelectedJunkBytes = total
+    }
+
+    // MARK: Similar Computed (0ms Cached)
 
     public var currentGroup: SimilarGroup? {
         guard similarGroups.indices.contains(currentGroupIndex) else { return nil }
@@ -620,36 +955,59 @@ public final class AppViewModel {
     }
 
     public var filteredSimilarGroups: [SimilarGroup] {
-        switch similarGroupFilter {
-        case .all:
-            return similarGroups
-        case .withFaces:
-            return similarGroups.filter { group in
-                group.items.contains { $0.hasFaces || ($0.scoreBreakdown?.faceCount ?? 0) > 0 }
-            }
-        case .withClosedEyes:
-            return similarGroups.filter { group in
-                group.items.contains { $0.scoreBreakdown?.hasClosedEyes == true }
-            }
-        }
+        cachedFilteredSimilarGroups
     }
 
     public func similarGroupCount(for filter: SimilarGroupFilter) -> Int {
-        switch filter {
-        case .all:
-            return similarGroups.count
-        case .withFaces:
-            return similarGroups.filter { group in
-                group.items.contains { $0.hasFaces || ($0.scoreBreakdown?.faceCount ?? 0) > 0 }
-            }.count
-        case .withClosedEyes:
-            return similarGroups.filter { group in
-                group.items.contains { $0.scoreBreakdown?.hasClosedEyes == true }
-            }.count
-        }
+        cachedSimilarGroupCounts[filter] ?? 0
     }
 
     public var allGroupsSelectionSummary: (keptCount: Int, deleteCount: Int, freedBytes: Int64) {
+        cachedAllGroupsSummary
+    }
+
+    public func rebuildSimilarCaches() {
+        var idxByID: [UUID: Int] = [:]
+        idxByID.reserveCapacity(similarGroups.count)
+        var facesCount = 0
+        var closedEyesCount = 0
+
+        for (offset, group) in similarGroups.enumerated() {
+            idxByID[group.id] = offset + 1
+            if group.items.contains(where: { $0.hasFaces || ($0.scoreBreakdown?.faceCount ?? 0) > 0 }) {
+                facesCount += 1
+            }
+            if group.items.contains(where: { $0.scoreBreakdown?.hasClosedEyes == true }) {
+                closedEyesCount += 1
+            }
+        }
+
+        cachedSimilarGroupIndexByID = idxByID
+        cachedSimilarGroupCounts = [
+            .all: similarGroups.count,
+            .withFaces: facesCount,
+            .withClosedEyes: closedEyesCount
+        ]
+        rebuildFilteredSimilarGroups()
+        rebuildAllGroupsSelectionSummary()
+    }
+
+    public func rebuildFilteredSimilarGroups() {
+        switch similarGroupFilter {
+        case .all:
+            cachedFilteredSimilarGroups = similarGroups
+        case .withFaces:
+            cachedFilteredSimilarGroups = similarGroups.filter { group in
+                group.items.contains { $0.hasFaces || ($0.scoreBreakdown?.faceCount ?? 0) > 0 }
+            }
+        case .withClosedEyes:
+            cachedFilteredSimilarGroups = similarGroups.filter { group in
+                group.items.contains { $0.scoreBreakdown?.hasClosedEyes == true }
+            }
+        }
+    }
+
+    public func rebuildAllGroupsSelectionSummary() {
         var keptIDsSet: Set<String> = []
         var deleteItemsByID: [String: PhotoItem] = [:]
 
@@ -665,7 +1023,7 @@ public final class AppViewModel {
         }
 
         let freedBytes = deleteItemsByID.values.reduce(Int64(0)) { $0 + max(0, $1.estimatedFileSize) }
-        return (keptIDsSet.count, deleteItemsByID.count, freedBytes)
+        cachedAllGroupsSummary = (keptIDsSet.count, deleteItemsByID.count, freedBytes)
     }
 
     public var quickCleanAllSummary: (keepCount: Int, deleteCount: Int, freedBytes: Int64) {
@@ -686,19 +1044,69 @@ public final class AppViewModel {
         return (keep, deleteCount, bytes)
     }
 
-    // MARK: Compression Computed
+    // MARK: Compression Computed (0ms Cached)
 
     public var filteredCompressionCandidates: [PhotoItem] {
-        let base: [PhotoItem]
-        switch compressionFilter {
-        case .all:
-            base = compressionCandidates
-        case .videos:
-            base = compressionCandidates.filter(\.isVideo)
-        case .photos:
-            base = compressionCandidates.filter { !$0.isVideo }
+        cachedFilteredCompressionCandidates
+    }
+
+    public func compressionCount(for filter: CompressionFilter) -> Int {
+        cachedCompressionCounts[filter] ?? 0
+    }
+
+    public func rebuildCompressionCaches() {
+        var videoCount = 0
+        var photoCount = 0
+        var livePhotoCount = 0
+        var base: [PhotoItem] = []
+        base.reserveCapacity(compressionCandidates.count)
+
+        for item in compressionCandidates {
+            if item.isVideo {
+                videoCount += 1
+            } else {
+                photoCount += 1
+            }
+            if item.isLivePhoto {
+                livePhotoCount += 1
+            }
+            switch compressionFilter {
+            case .all:
+                base.append(item)
+            case .videos:
+                if item.isVideo { base.append(item) }
+            case .photos:
+                if !item.isVideo { base.append(item) }
+            case .livePhotos:
+                if item.isLivePhoto { base.append(item) }
+            }
         }
-        return base.sorted { exactFileSize(for: $0) > exactFileSize(for: $1) }
+
+        cachedCompressionCounts = [
+            .all: compressionCandidates.count,
+            .videos: videoCount,
+            .photos: photoCount,
+            .livePhotos: livePhotoCount
+        ]
+        cachedFilteredCompressionCandidates = base.sorted { exactFileSize(for: $0) > exactFileSize(for: $1) }
+        rebuildCompressionSavings()
+    }
+
+    public func rebuildCompressionSavings() {
+        guard !selectedCompressionIDs.isEmpty else {
+            cachedCompressionSavings = (0, 0, 0)
+            return
+        }
+        var original: Int64 = 0
+        var estimated: Int64 = 0
+        for item in compressionCandidates where selectedCompressionIDs.contains(item.id) {
+            if skipLivePhotosInCompression && item.isLivePhoto { continue }
+            let orig = max(0, exactFileSize(for: item))
+            let est = min(orig, max(0, estimatedCompressedBytes(for: item)))
+            original += orig
+            estimated += est
+        }
+        cachedCompressionSavings = (original, estimated, max(0, original - estimated))
     }
 
     public func exactFileSize(for item: PhotoItem) -> Int64 {
@@ -735,17 +1143,46 @@ public final class AppViewModel {
     }
 
     public func estimatedTotalCompressionSavings() -> (originalBytes: Int64, estimatedBytes: Int64, savedBytes: Int64) {
-        let selected = compressionCandidates.filter { selectedCompressionIDs.contains($0.id) }
-        var original: Int64 = 0
-        var estimated: Int64 = 0
-        for item in selected {
-            if skipLivePhotosInCompression && item.isLivePhoto { continue }
-            let orig = max(0, exactFileSize(for: item))
-            let est = min(orig, max(0, estimatedCompressedBytes(for: item)))
-            original += orig
-            estimated += est
+        cachedCompressionSavings
+    }
+
+    public func rebuildStorageBreakdown() {
+        guard !allPhotos.isEmpty else {
+            storageBreakdown = nil
+            return
         }
-        return (original, estimated, max(0, original - estimated))
+        let sizedPhotos: [PhotoItem] = allPhotos.map { item in
+            let exact = exactFileSize(for: item)
+            guard exact != item.estimatedFileSize else { return item }
+            return PhotoItem(
+                id: item.id,
+                creationDate: item.creationDate,
+                modificationDate: item.modificationDate,
+                pixelWidth: item.pixelWidth,
+                pixelHeight: item.pixelHeight,
+                isVideo: item.isVideo,
+                duration: item.duration,
+                isScreenshot: item.isScreenshot,
+                isFavorite: item.isFavorite,
+                estimatedFileSize: exact,
+                qualityScore: item.qualityScore,
+                aestheticScore: item.aestheticScore,
+                faceQualityScore: item.faceQualityScore,
+                hasFaces: item.hasFaces,
+                scoreBreakdown: item.scoreBreakdown,
+                categories: item.categories,
+                isLivePhoto: item.isLivePhoto,
+                isRAW: item.isRAW,
+                ocrText: item.ocrText,
+                rawLabels: item.rawLabels,
+                fileURL: item.fileURL
+            )
+        }
+        storageBreakdown = VisionAnalyzerService.computeStorageBreakdown(
+            items: sizedPhotos,
+            junkItems: junkItems,
+            similarGroups: similarGroups
+        )
     }
 
     // MARK: Story Picker Computed
@@ -766,6 +1203,7 @@ public final class AppViewModel {
     public func onAppear() async {
         authStatus = photoLibrary.authorizationStatus()
         if isAuthorized {
+            startObservingLibraryChangesIfNeeded()
             await loadInitialLibraryData()
         }
     }
@@ -774,6 +1212,7 @@ public final class AppViewModel {
         let status = await photoLibrary.requestAuthorization()
         authStatus = status
         if isAuthorized {
+            startObservingLibraryChangesIfNeeded()
             await loadInitialLibraryData()
         }
     }
@@ -781,7 +1220,49 @@ public final class AppViewModel {
     public func refreshPermissionStatus() async {
         authStatus = photoLibrary.authorizationStatus()
         if isAuthorized {
+            startObservingLibraryChangesIfNeeded()
             await loadInitialLibraryData()
+        }
+    }
+
+    private func startObservingLibraryChangesIfNeeded() {
+        guard libraryObserverTask == nil else { return }
+        let stream = photoLibrary.observeLibraryChanges()
+        libraryObserverTask = Task { [weak self] in
+            for await _ in stream {
+                guard !Task.isCancelled, let self else { break }
+                await MainActor.run {
+                    self.scheduleLiveSyncRefresh()
+                }
+            }
+        }
+    }
+
+    private func scheduleLiveSyncRefresh() {
+        liveSyncDebounceTask?.cancel()
+        liveSyncDebounceTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(2500))
+            guard !Task.isCancelled, let self else { return }
+            guard !self.isScanning,
+                  !self.isCompressing,
+                  !self.isPerformingAction,
+                  self.hasScannedOnce,
+                  !self.isFolderScope,
+                  self.isAuthorized else { return }
+
+            async let refreshedAlbums = self.photoLibrary.fetchAlbums()
+            async let refreshedEmpty = self.photoLibrary.fetchEmptyAlbums()
+            let (newAlbums, newEmpty) = await (refreshedAlbums, refreshedEmpty)
+            guard !Task.isCancelled else { return }
+            self.albums = newAlbums
+            self.emptyAlbums = newEmpty
+            self.showToast(
+                self.t(
+                    "Phát hiện thay đổi trong Apple Photos — đang đồng bộ nhanh...",
+                    "Apple Photos changed — syncing incrementally..."
+                )
+            )
+            self.startScan()
         }
     }
 
@@ -807,6 +1288,7 @@ public final class AppViewModel {
         self.emptyAlbums = loadedEmptyAlbums
         self.cacheStats = fetchedStats
         self.savedPeople = restoredSavedPeople
+        rebuildEffectivePersonClusters()
 
         if case .album(let savedID, _) = selectedScope {
             isAdjustingScopeInternally = true
@@ -868,13 +1350,23 @@ public final class AppViewModel {
 
     // MARK: - Thumbnail & Prefetching
 
+    private func resolveFileURL(for assetID: String) -> URL? {
+        if let url = folderURLByID[assetID] {
+            return url
+        }
+        if assetID.hasPrefix("file://") {
+            return URL(string: assetID)
+        }
+        return nil
+    }
+
     public func prefetchThumbnails(assetIDs: [String], targetSize: CGSize = DesignTokens.thumbnailTargetSize) {
-        guard !assetIDs.isEmpty else { return }
+        guard !assetIDs.isEmpty, !isFolderScope else { return }
         photoLibrary.startCachingThumbnails(assetIDs: assetIDs, targetSize: targetSize)
     }
 
     public func stopPrefetchingThumbnails(assetIDs: [String], targetSize: CGSize = DesignTokens.thumbnailTargetSize) {
-        guard !assetIDs.isEmpty else { return }
+        guard !assetIDs.isEmpty, !isFolderScope else { return }
         photoLibrary.stopCachingThumbnails(assetIDs: assetIDs, targetSize: targetSize)
     }
 
@@ -884,34 +1376,101 @@ public final class AppViewModel {
         return "\(assetID)_\(w)x\(h)"
     }
 
+    private func faceCacheKey(assetID: String, faceBox: CGRect, targetSize: CGSize) -> String {
+        let w = Int(targetSize.width.rounded())
+        let h = Int(targetSize.height.rounded())
+        return String(
+            format: "face_%@_%.2f_%.2f_%.2f_%.2f_%dx%d",
+            assetID,
+            faceBox.origin.x,
+            faceBox.origin.y,
+            faceBox.size.width,
+            faceBox.size.height,
+            w,
+            h
+        )
+    }
+
     public func cachedThumbnail(for assetID: String, targetSize: CGSize = DesignTokens.thumbnailTargetSize) -> NSImage? {
         let key = cacheKey(assetID: assetID, targetSize: targetSize) as NSString
         return thumbnailCache.object(forKey: key)
     }
 
-    public func thumbnail(for assetID: String, targetSize: CGSize = DesignTokens.thumbnailTargetSize) async -> NSImage? {
-        let keyString = cacheKey(assetID: assetID, targetSize: targetSize)
-        if let cached = thumbnailCache.object(forKey: keyString as NSString) {
+    public func cachedFaceThumbnail(
+        for assetID: String,
+        faceBox: CGRect,
+        targetSize: CGSize = CGSize(width: 220, height: 220)
+    ) -> NSImage? {
+        let key = faceCacheKey(assetID: assetID, faceBox: faceBox, targetSize: targetSize) as NSString
+        return thumbnailCache.object(forKey: key)
+    }
+
+    private func loadDeduplicatedImage(
+        key: String,
+        estimatedCost: Int,
+        loader: @escaping @Sendable () async -> NSImage?
+    ) async -> NSImage? {
+        if let cached = thumbnailCache.object(forKey: key as NSString) {
             return cached
         }
 
-        if let existingTask = inFlightThumbnails[keyString] {
-            return await existingTask.value
+        let task: Task<NSImage?, Never>
+        let entryID: UUID
+        if var existing = inFlightThumbnails[key] {
+            existing.waiters += 1
+            inFlightThumbnails[key] = existing
+            task = existing.task
+            entryID = existing.id
+        } else {
+            let newTask = Task.detached(priority: .utility) {
+                await loader()
+            }
+            let entry = InFlightImageEntry(task: newTask, waiters: 1)
+            inFlightThumbnails[key] = entry
+            task = newTask
+            entryID = entry.id
         }
 
-        let library = photoLibrary
-        let task = Task<NSImage?, Never> {
-            await library.loadThumbnail(assetID: assetID, targetSize: targetSize)
+        let releaseToken = WaiterReleaseToken { [weak self] in
+            guard let self, var entry = self.inFlightThumbnails[key], entry.id == entryID else { return }
+            entry.waiters -= 1
+            if entry.waiters <= 0 {
+                entry.task.cancel()
+                self.inFlightThumbnails.removeValue(forKey: key)
+            } else {
+                self.inFlightThumbnails[key] = entry
+            }
         }
-        inFlightThumbnails[keyString] = task
-        let image = await task.value
-        inFlightThumbnails.removeValue(forKey: keyString)
 
-        if let image {
-            let cost = Int(targetSize.width * targetSize.height * 4)
-            thumbnailCache.setObject(image, forKey: keyString as NSString, cost: max(cost, 1))
+        let image: NSImage? = await withTaskCancellationHandler {
+            let loaded = await task.value
+            releaseToken.release()
+            return loaded
+        } onCancel: {
+            Task { @MainActor in
+                releaseToken.release()
+            }
+        }
+
+        if let image, !Task.isCancelled {
+            thumbnailCache.setObject(image, forKey: key as NSString, cost: max(estimatedCost, 1))
         }
         return image
+    }
+
+    public func thumbnail(for assetID: String, targetSize: CGSize = DesignTokens.thumbnailTargetSize) async -> NSImage? {
+        let keyString = cacheKey(assetID: assetID, targetSize: targetSize)
+        let library = photoLibrary
+        let scanner = folderScanner
+        let fileURL = resolveFileURL(for: assetID)
+        let maxEdge = max(targetSize.width, targetSize.height)
+        let cost = Int(targetSize.width * targetSize.height * 4)
+        return await loadDeduplicatedImage(key: keyString, estimatedCost: cost) {
+            if let fileURL {
+                return scanner.loadNSImage(at: fileURL, maxDimension: maxEdge)
+            }
+            return await library.loadThumbnail(assetID: assetID, targetSize: targetSize)
+        }
     }
 
     public func faceThumbnail(
@@ -919,123 +1478,238 @@ public final class AppViewModel {
         faceBox: CGRect,
         targetSize: CGSize = CGSize(width: 220, height: 220)
     ) async -> NSImage? {
-        let boxKey = String(
-            format: "face_%@_%.2f_%.2f_%.2f_%.2f",
-            assetID,
-            faceBox.origin.x,
-            faceBox.origin.y,
-            faceBox.size.width,
-            faceBox.size.height
-        )
-        if let cached = thumbnailCache.object(forKey: boxKey as NSString) {
-            return cached
+        let keyString = faceCacheKey(assetID: assetID, faceBox: faceBox, targetSize: targetSize)
+        let library = photoLibrary
+        let scanner = folderScanner
+        let fileURL = resolveFileURL(for: assetID)
+        let outW = max(32, Int(targetSize.width.rounded()))
+        let outH = max(32, Int(targetSize.height.rounded()))
+        let cost = outW * outH * 4
+
+        return await loadDeduplicatedImage(key: keyString, estimatedCost: cost) {
+            let loadedCG: CGImage?
+            if let fileURL {
+                loadedCG = scanner.loadCGImage(at: fileURL, maxDimension: 512)
+            } else {
+                loadedCG = await library.loadCGImage(assetID: assetID, targetSize: CGSize(width: 512, height: 512))
+            }
+            guard let cgImage = loadedCG else {
+                if let fileURL {
+                    return scanner.loadNSImage(at: fileURL, maxDimension: max(targetSize.width, targetSize.height))
+                }
+                return await library.loadThumbnail(assetID: assetID, targetSize: targetSize)
+            }
+            return Self.renderCompactFaceCrop(from: cgImage, faceBox: faceBox, width: outW, height: outH)
         }
+    }
 
-        guard let cgImage = await photoLibrary.loadCGImage(assetID: assetID, targetSize: CGSize(width: 512, height: 512)) else {
-            return await thumbnail(for: assetID, targetSize: targetSize)
+    /// Redraws the cropped face into a dedicated compact bitmap inside `autoreleasepool`
+    /// so the parent 512px CGImage is immediately freed instead of pinned inside `NSCache`.
+    private nonisolated static func renderCompactFaceCrop(
+        from cgImage: CGImage,
+        faceBox: CGRect,
+        width outW: Int,
+        height outH: Int
+    ) -> NSImage {
+        autoreleasepool {
+            let imgW = CGFloat(cgImage.width)
+            let imgH = CGFloat(cgImage.height)
+            let padX = faceBox.width * 0.30
+            let padY = faceBox.height * 0.30
+            let normX = max(0, faceBox.origin.x - padX)
+            let normY = max(0, faceBox.origin.y - padY)
+            let normW = min(1.0 - normX, faceBox.width + padX * 2)
+            let normH = min(1.0 - normY, faceBox.height + padY * 2)
+
+            let cropRect = CGRect(
+                x: normX * imgW,
+                y: (1.0 - normY - normH) * imgH,
+                width: max(8, normW * imgW),
+                height: max(8, normH * imgH)
+            ).integral.intersection(CGRect(x: 0, y: 0, width: imgW, height: imgH))
+
+            let sourceImage: CGImage
+            if cropRect.width >= 8, cropRect.height >= 8, let cropped = cgImage.cropping(to: cropRect) {
+                sourceImage = cropped
+            } else {
+                sourceImage = cgImage
+            }
+
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+            if let ctx = CGContext(
+                data: nil,
+                width: outW,
+                height: outH,
+                bitsPerComponent: 8,
+                bytesPerRow: outW * 4,
+                space: colorSpace,
+                bitmapInfo: bitmapInfo
+            ) {
+                ctx.interpolationQuality = .high
+                // Aspect-fill crop into square targetSize so avatars never distort
+                let srcW = CGFloat(sourceImage.width)
+                let srcH = CGFloat(sourceImage.height)
+                let scale = max(CGFloat(outW) / max(srcW, 1), CGFloat(outH) / max(srcH, 1))
+                let drawW = srcW * scale
+                let drawH = srcH * scale
+                let drawRect = CGRect(
+                    x: (CGFloat(outW) - drawW) * 0.5,
+                    y: (CGFloat(outH) - drawH) * 0.5,
+                    width: drawW,
+                    height: drawH
+                )
+                ctx.draw(sourceImage, in: drawRect)
+                if let compactCG = ctx.makeImage() {
+                    return NSImage(cgImage: compactCG, size: NSSize(width: outW, height: outH))
+                }
+            }
+            return NSImage(cgImage: sourceImage, size: NSSize(width: outW, height: outH))
         }
-
-        let imgW = CGFloat(cgImage.width)
-        let imgH = CGFloat(cgImage.height)
-        let padX = faceBox.width * 0.30
-        let padY = faceBox.height * 0.30
-        let normX = max(0, faceBox.origin.x - padX)
-        let normY = max(0, faceBox.origin.y - padY)
-        let normW = min(1.0 - normX, faceBox.width + padX * 2)
-        let normH = min(1.0 - normY, faceBox.height + padY * 2)
-
-        let cropRect = CGRect(
-            x: normX * imgW,
-            y: (1.0 - normY - normH) * imgH,
-            width: max(8, normW * imgW),
-            height: max(8, normH * imgH)
-        ).integral.intersection(CGRect(x: 0, y: 0, width: imgW, height: imgH))
-
-        let finalImage: NSImage
-        if cropRect.width >= 8, cropRect.height >= 8, let cropped = cgImage.cropping(to: cropRect) {
-            finalImage = NSImage(cgImage: cropped, size: NSSize(width: cropped.width, height: cropped.height))
-        } else {
-            finalImage = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
-        }
-
-        thumbnailCache.setObject(finalImage, forKey: boxKey as NSString, cost: Int(targetSize.width * targetSize.height * 4))
-        return finalImage
     }
 
     public func fullImage(for assetID: String, maxDimension: CGFloat = 2000) async -> NSImage? {
-        await photoLibrary.loadFullImage(assetID: assetID, maxDimension: maxDimension)
+        if let fileURL = resolveFileURL(for: assetID) {
+            let scanner = folderScanner
+            return await Task.detached(priority: .userInitiated) {
+                scanner.loadNSImage(at: fileURL, maxDimension: maxDimension)
+            }.value
+        }
+        return await photoLibrary.loadFullImage(assetID: assetID, maxDimension: maxDimension)
     }
 
     // MARK: - Scanning
 
     public func startScan() {
-        guard isAuthorized else { return }
-        cancelScan()
+        guard isAuthorized || isFolderScope else { return }
+        scanTask?.cancel()
+        scanGeneration &+= 1
+        let generation = scanGeneration
 
         isScanning = true
-        scanProgress = ScanProgress(phase: "Đang tải danh sách ảnh từ Apple Photos...", completed: 0, total: 1)
-
         let scope = selectedScope.toScanScope()
+        if case .folder(let folderURL) = scope {
+            scanProgress = ScanProgress(
+                phase: t(
+                    "Đang quét thư mục ngoài \"\(folderURL.lastPathComponent)\"...",
+                    "Scanning external folder \"\(folderURL.lastPathComponent)\"..."
+                ),
+                completed: 0,
+                total: 1
+            )
+        } else {
+            scanProgress = ScanProgress(
+                phase: t(
+                    "Đang tải danh sách ảnh từ Apple Photos...",
+                    "Loading assets from Apple Photos..."
+                ),
+                completed: 0,
+                total: 1
+            )
+        }
+
         let scanOptions = ScanOptions(
             similarityThreshold: similarityPreset.threshold,
             includeCrossDayDuplicates: includeCrossDayDuplicates
         )
         let library = photoLibrary
+        let scanner = folderScanner
         let visionAnalyzer = analyzer
 
         scanTask = Task { [weak self] in
             guard let self else { return }
 
-            let assets = await library.fetchAssets(scope: scope)
+            let assets: [PhotoItem]
+            var localURLMap: [String: URL] = [:]
+            if case .folder(let folderURL) = scope {
+                assets = await scanner.scanFolder(at: folderURL)
+                localURLMap.reserveCapacity(assets.count)
+                for item in assets {
+                    if let fileURL = item.fileURL {
+                        localURLMap[item.id] = fileURL
+                    }
+                }
+            } else {
+                assets = await library.fetchAssets(scope: scope)
+            }
+
             if Task.isCancelled {
                 await MainActor.run {
+                    guard self.scanGeneration == generation else { return }
                     self.isScanning = false
                 }
                 return
             }
 
+            await MainActor.run {
+                guard self.scanGeneration == generation else { return }
+                self.folderURLByID = localURLMap
+            }
+
             if assets.isEmpty {
                 await MainActor.run {
+                    guard self.scanGeneration == generation else { return }
                     self.isScanning = false
                     self.hasScannedOnce = true
                     self.totalScannedCount = 0
                     self.lastScanDuration = 0
                     self.allPhotos = []
                     self.personClusters = []
+                    self.storageBreakdown = nil
+                    self.cachedFaceCropsByAsset.removeAll()
+                    self.allFaceCandidates.removeAll()
+                    self.rebuildEffectivePersonClusters()
+                    self.rebuildLibraryCategoryCounts()
                     self.rebuildFilteredLibraryPhotos()
                     self.selectedLibraryIDs = []
                     self.compressionCandidates = []
                     self.selectedCompressionIDs = []
                     self.didLoadExactCompressionSizes = false
+                    self.rebuildCompressionCaches()
                     self.junkItems = []
                     self.selectedJunkIDs = []
+                    self.rebuildJunkCaches()
                     self.similarGroups = []
                     self.keptSelectionByGroup = [:]
                     self.currentGroupIndex = 0
                     self.totalGroupsAtScanStart = 0
                     self.resolvedGroupsCount = 0
-                    self.showToast("Không tìm thấy ảnh nào trong phạm vi đã chọn.")
+                    self.rebuildSimilarCaches()
+                    self.showToast(
+                        self.t(
+                            "Không tìm thấy ảnh nào trong phạm vi đã chọn.",
+                            "No photos found in the selected scope."
+                        )
+                    )
                 }
                 return
             }
 
             await MainActor.run {
+                guard self.scanGeneration == generation else { return }
                 self.scanProgress = ScanProgress(
-                    phase: "Đang phân tích \(assets.count) ảnh bằng Apple Vision...",
+                    phase: self.t(
+                        "Đang phân tích \(assets.count) ảnh bằng Apple Vision...",
+                        "Analyzing \(assets.count) photos with Apple Vision..."
+                    ),
                     completed: 0,
                     total: assets.count
                 )
             }
 
+            let capturedURLMap = localURLMap
             let result = await visionAnalyzer.analyze(
                 items: assets,
                 imageLoader: { assetID, size in
-                    await library.loadCGImage(assetID: assetID, targetSize: size)
+                    if let fileURL = capturedURLMap[assetID] {
+                        return scanner.loadCGImage(at: fileURL, maxDimension: max(size.width, size.height))
+                    }
+                    return await library.loadCGImage(assetID: assetID, targetSize: size)
                 },
                 options: scanOptions,
                 progress: { [weak self] progress in
                     Task { @MainActor [weak self] in
-                        guard let self, self.isScanning else { return }
+                        guard let self, self.scanGeneration == generation, self.isScanning else { return }
                         self.scanProgress = progress
                     }
                 }
@@ -1043,6 +1717,7 @@ public final class AppViewModel {
 
             if Task.isCancelled {
                 await MainActor.run {
+                    guard self.scanGeneration == generation else { return }
                     self.isScanning = false
                 }
                 await self.refreshCacheStats()
@@ -1050,12 +1725,17 @@ public final class AppViewModel {
             }
 
             await MainActor.run {
+                guard self.scanGeneration == generation else { return }
                 self.applyScanResult(result, fallbackAssets: assets)
             }
+            guard await MainActor.run(body: { self.scanGeneration == generation }) else { return }
             await self.refreshCacheStats()
             await self.refreshSavedPeopleMatchesIfNeeded()
-            if self.selectedTab == .people {
+            if self.selectedTab == .people || !self.activePersonSeeds.isEmpty {
                 await self.loadFaceCandidatesIfNeeded(forceReload: true)
+                if !self.activePersonSeeds.isEmpty {
+                    await self.recomputeActivePersonMatches()
+                }
             }
             if self.selectedTab == .compression {
                 await self.loadCompressionCandidatesIfNeeded()
@@ -1064,6 +1744,7 @@ public final class AppViewModel {
     }
 
     public func cancelScan() {
+        scanGeneration &+= 1
         scanTask?.cancel()
         scanTask = nil
         if isScanning {
@@ -1082,44 +1763,64 @@ public final class AppViewModel {
         let scannedList = result.allScannedPhotos.isEmpty ? fallbackAssets : result.allScannedPhotos
         allPhotos = scannedList
         personClusters = result.personClusters
+        // Clear stale face crops/candidates so v7 face upgrades reload cleanly
+        cachedFaceCropsByAsset.removeAll()
+        allFaceCandidates.removeAll()
+
+        rebuildEffectivePersonClusters()
+        rebuildLibraryCategoryCounts()
+
         selectedLibraryIDs = []
         libraryLastClickedID = nil
-        if let personID = selectedPersonID, !effectivePersonClusters.contains(where: { $0.id == personID }) {
+        if let personID = selectedPersonID, !cachedEffectivePersonClusters.contains(where: { $0.id == personID }) {
             selectedPersonID = nil
         }
-        storySelectedPersonIDs.formIntersection(Set(effectivePersonClusters.map(\.id)))
+        storySelectedPersonIDs.formIntersection(Set(cachedEffectivePersonClusters.map(\.id)))
         rebuildFilteredLibraryPhotos()
         rebuildUnmatchedPhotosWithFaces()
 
         if !storyPickedIDs.isEmpty {
-            let byID = Dictionary(uniqueKeysWithValues: scannedList.map { ($0.id, $0) })
+            let byID = Dictionary(scannedList.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let refreshed = storyPickedPhotos.map { byID[$0.id] ?? $0 }
             setStoryPickedPhotos(refreshed)
         }
 
         didLoadExactCompressionSizes = false
         compressionCandidates = scannedList.filter { item in
-            item.isVideo || item.estimatedFileSize >= 1_500_000 || (item.pixelWidth * item.pixelHeight >= 4_000_000)
+            item.isVideo || item.isLivePhoto || item.estimatedFileSize >= 1_500_000 || (item.pixelWidth * item.pixelHeight >= 4_000_000)
         }
         selectedCompressionIDs.formIntersection(Set(compressionCandidates.map(\.id)))
+        rebuildCompressionCaches()
 
         junkItems = result.junkItems
         selectedJunkIDs = []
         focusedJunkID = result.junkItems.first?.id
+        rebuildJunkCaches()
 
-        similarGroups = result.similarGroups
+        let appliedGroups: [SimilarGroup] = result.similarGroups.map { group in
+            let chosenID = VisionAnalyzerService.selectBestPhotoID(in: group.items, rule: autoMarkRule)
+            return SimilarGroup(
+                id: group.id,
+                items: group.items,
+                recommendedKeepID: chosenID,
+                captureDate: group.captureDate
+            )
+        }
+        similarGroups = appliedGroups
         similarGroupFilter = .all
         currentGroupIndex = 0
         highlightedPhotoIndex = 0
-        totalGroupsAtScanStart = result.similarGroups.count
+        totalGroupsAtScanStart = appliedGroups.count
         resolvedGroupsCount = 0
         similarLastClickedByGroup = [:]
 
         var initialKeepMap: [UUID: Set<String>] = [:]
-        for group in result.similarGroups {
+        for group in appliedGroups {
             initialKeepMap[group.id] = [group.recommendedKeepID]
         }
         keptSelectionByGroup = initialKeepMap
+        rebuildSimilarCaches()
+        rebuildStorageBreakdown()
 
         let warmIDs = Array(scannedList.prefix(80).map(\.id))
         prefetchThumbnails(assetIDs: warmIDs)
@@ -1148,10 +1849,15 @@ public final class AppViewModel {
                    let group = savedPeople.first(where: { "saved_\($0.id)" == clusterID }) {
                     await startPersonBuilder(fromSaved: group)
                 } else if let cluster = personClusters.first(where: { $0.id == clusterID }) {
+                    let crops = cachedFaceCropsByAsset[cluster.representativeAssetID] ?? []
+                    let matchedIndex = bestMatchingFaceIndex(for: cluster.representativeFaceBox, in: crops)
+                    let resolvedBox = crops.indices.contains(matchedIndex)
+                        ? crops[matchedIndex].boundingBox
+                        : cluster.representativeFaceBox
                     let seed = FaceSeed(
                         assetID: cluster.representativeAssetID,
-                        faceIndex: 0,
-                        boundingBox: cluster.representativeFaceBox
+                        faceIndex: matchedIndex,
+                        boundingBox: resolvedBox
                     )
                     await startPersonBuilder(with: seed, initialName: cluster.displayName)
                 }
@@ -1221,11 +1927,12 @@ public final class AppViewModel {
         }
 
         allFaceCandidates = cards
+        rebuildEffectivePersonClusters()
         rebuildUnmatchedPhotosWithFaces()
         rebuildFilteredLibraryPhotos()
     }
 
-    private func bestMatchingFaceIndex(for box: CGRect, in crops: [FaceCropRecord]) -> Int {
+    private nonisolated static func bestMatchingFaceIndex(for box: CGRect, in crops: [FaceCropRecord]) -> Int {
         guard !crops.isEmpty else { return 0 }
         var bestIdx = 0
         var bestDiff = CGFloat.greatestFiniteMagnitude
@@ -1242,14 +1949,21 @@ public final class AppViewModel {
         return bestIdx
     }
 
+    private func bestMatchingFaceIndex(for box: CGRect, in crops: [FaceCropRecord]) -> Int {
+        Self.bestMatchingFaceIndex(for: box, in: crops)
+    }
+
     public func startNewPersonBuilder() {
         peopleMatchTask?.cancel()
         activePersonGroupID = nil
         activePersonName = ""
         activePersonSeeds = []
+        activePersonNegativeSeeds = []
+        activePersonSoloOnly = false
+        activePersonHideTinyFaces = false
         activePersonIncludedIDs = []
         activePersonExcludedIDs = []
-        activePersonThreshold = 0.42
+        activePersonThreshold = 0.48
         activePersonMatches = []
         rebuildUnmatchedPhotosWithFaces()
     }
@@ -1258,9 +1972,10 @@ public final class AppViewModel {
         activePersonGroupID = nil
         activePersonName = initialName
         activePersonSeeds = [seed]
+        activePersonNegativeSeeds = []
         activePersonIncludedIDs = [seed.assetID]
         activePersonExcludedIDs = []
-        activePersonThreshold = 0.42
+        activePersonThreshold = 0.48
         await recomputeActivePersonMatches()
     }
 
@@ -1268,6 +1983,7 @@ public final class AppViewModel {
         activePersonGroupID = group.id
         activePersonName = group.name
         activePersonSeeds = group.seedFaces
+        activePersonNegativeSeeds = group.negativeSeeds
         activePersonIncludedIDs = Set(group.includedAssetIDs)
         activePersonExcludedIDs = Set(group.excludedAssetIDs)
         activePersonThreshold = group.threshold
@@ -1279,6 +1995,7 @@ public final class AppViewModel {
             await startPersonBuilder(with: seed)
             return
         }
+        activePersonNegativeSeeds.removeAll { $0.id == seed.id }
         if !activePersonSeeds.contains(where: { $0.id == seed.id }) {
             activePersonSeeds.append(seed)
         }
@@ -1296,7 +2013,6 @@ public final class AppViewModel {
         activePersonIncludedIDs.insert(assetID)
 
         if let crops = cachedFaceCropsByAsset[assetID], !crops.isEmpty {
-            // Pick largest face crop in that photo as the new seed B
             let largestIndex = crops.enumerated().max { lhs, rhs in
                 (lhs.element.boundingBox.width * lhs.element.boundingBox.height)
                     < (rhs.element.boundingBox.width * rhs.element.boundingBox.height)
@@ -1306,6 +2022,7 @@ public final class AppViewModel {
                 faceIndex: largestIndex,
                 boundingBox: crops[largestIndex].boundingBox
             )
+            activePersonNegativeSeeds.removeAll { $0.id == seed.id }
             if !activePersonSeeds.contains(where: { $0.id == seed.id }) {
                 activePersonSeeds.append(seed)
             }
@@ -1325,20 +2042,87 @@ public final class AppViewModel {
         await recomputeActivePersonMatches()
     }
 
+    public func addNegativeSeedToActivePerson(_ seed: FaceSeed) async {
+        activePersonSeeds.removeAll { $0.id == seed.id }
+        if !activePersonNegativeSeeds.contains(where: { $0.id == seed.id }) {
+            activePersonNegativeSeeds.append(seed)
+        }
+        activePersonExcludedIDs.insert(seed.assetID)
+        activePersonIncludedIDs.remove(seed.assetID)
+        if !activePersonSeeds.isEmpty {
+            await recomputeActivePersonMatches()
+        } else {
+            activePersonMatches = []
+            rebuildUnmatchedPhotosWithFaces()
+        }
+        showToast("Đã đánh dấu người khác — bộ lọc sẽ tự loại các ảnh giống khuôn mặt này.")
+    }
+
+    public func removeNegativeSeedFromActivePerson(_ seed: FaceSeed) async {
+        activePersonNegativeSeeds.removeAll { $0.id == seed.id }
+        if !activePersonSeeds.isEmpty {
+            await recomputeActivePersonMatches()
+        }
+    }
+
+    public func toggleActivePersonSoloOnly() async {
+        activePersonSoloOnly.toggle()
+        if !activePersonSeeds.isEmpty {
+            await recomputeActivePersonMatches()
+        }
+    }
+
+    public func toggleActivePersonHideTinyFaces() async {
+        activePersonHideTinyFaces.toggle()
+        if !activePersonSeeds.isEmpty {
+            await recomputeActivePersonMatches()
+        }
+    }
+
     public func excludePhotoFromActivePerson(assetID: String) async {
+        if cachedFaceCropsByAsset.isEmpty {
+            cachedFaceCropsByAsset = await cacheStore.loadAllFaceCrops()
+        }
+
         activePersonExcludedIDs.insert(assetID)
         activePersonIncludedIDs.remove(assetID)
+        let positiveIDs = Set(activePersonSeeds.map(\.id))
+
+        // Automatically learn face(s) in rejected photo as Hard-Negative prototypes
+        if let crops = cachedFaceCropsByAsset[assetID], !crops.isEmpty {
+            for (faceIdx, crop) in crops.enumerated() {
+                let candidateSeed = FaceSeed(assetID: assetID, faceIndex: faceIdx, boundingBox: crop.boundingBox)
+                guard !positiveIDs.contains(candidateSeed.id) else { continue }
+                if !activePersonNegativeSeeds.contains(where: { $0.id == candidateSeed.id }) {
+                    activePersonNegativeSeeds.append(candidateSeed)
+                }
+            }
+        }
+
         activePersonSeeds.removeAll { $0.assetID == assetID }
         activePersonMatches.removeAll { $0.id == assetID }
         rebuildUnmatchedPhotosWithFaces()
         if !activePersonSeeds.isEmpty {
             await recomputeActivePersonMatches()
         }
-        showToast("Đã loại ảnh khỏi nhóm người này.")
+        showToast("Đã loại ảnh & cập nhật mẫu loại trừ cho nhóm người này.")
+    }
+
+    /// Synchronous debounced scheduler for the People precision slider (120ms debounce, zero task storm).
+    public func scheduleActivePersonThresholdUpdate(_ newThreshold: Float) {
+        let clamped = min(max(newThreshold, 0.22), 0.70)
+        activePersonThreshold = clamped
+        peopleDebounceTask?.cancel()
+        guard !activePersonSeeds.isEmpty else { return }
+        peopleDebounceTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, let self else { return }
+            await self.recomputeActivePersonMatches()
+        }
     }
 
     public func updateActivePersonThreshold(_ newThreshold: Float) async {
-        let clamped = min(max(newThreshold, 0.25), 0.58)
+        let clamped = min(max(newThreshold, 0.22), 0.70)
         activePersonThreshold = clamped
         guard !activePersonSeeds.isEmpty else { return }
         await recomputeActivePersonMatches()
@@ -1346,32 +2130,87 @@ public final class AppViewModel {
 
     public func recomputeActivePersonMatches() async {
         peopleMatchTask?.cancel()
+        peopleMatchGeneration &+= 1
+        let generation = peopleMatchGeneration
+
         guard !activePersonSeeds.isEmpty else {
             activePersonMatches = []
+            isMatchingPeople = false
             rebuildUnmatchedPhotosWithFaces()
             return
         }
 
+        if activePersonHideTinyFaces && cachedFaceCropsByAsset.isEmpty {
+            cachedFaceCropsByAsset = await cacheStore.loadAllFaceCrops()
+            guard self.peopleMatchGeneration == generation else { return }
+        }
+
         let candidates = allPhotos.filter { !$0.isVideo }
         let seeds = activePersonSeeds
+        let negatives = activePersonNegativeSeeds
         let excluded = activePersonExcludedIDs
         let included = activePersonIncludedIDs
         let threshold = activePersonThreshold
+        let soloOnly = activePersonSoloOnly
+        let hideTinyFaces = activePersonHideTinyFaces
+        let cropsSnapshot = hideTinyFaces ? cachedFaceCropsByAsset : [:]
         let visionAnalyzer = analyzer
 
         isMatchingPeople = true
-        let task = Task<[VisualSearchMatch], Never> {
-            await visionAnalyzer.matchPhotosForFaceSeeds(
+        let task = Task.detached(priority: .userInitiated) { () -> [VisualSearchMatch] in
+            let rawMatches = await visionAnalyzer.matchPhotosForFaceSeeds(
                 seedFaces: seeds,
+                negativeSeeds: negatives,
                 candidates: candidates,
                 excludedAssetIDs: excluded,
                 includedAssetIDs: included,
-                threshold: threshold
+                threshold: threshold,
+                soloFaceOnly: soloOnly
             )
+            if Task.isCancelled { return [] }
+            guard hideTinyFaces else { return rawMatches }
+
+            let seedAssetIDs = Set(seeds.map(\.assetID))
+            let seedRecords: [FaceCropRecord] = seeds.compactMap { seed in
+                guard let crops = cropsSnapshot[seed.assetID], !crops.isEmpty else { return nil }
+                let idx = Self.bestMatchingFaceIndex(for: seed.cgRect, in: crops)
+                return crops.indices.contains(idx) ? crops[idx] : nil
+            }
+
+            return rawMatches.filter { match in
+                if included.contains(match.id) || seedAssetIDs.contains(match.id) {
+                    return true
+                }
+                guard let crops = cropsSnapshot[match.id], !crops.isEmpty else {
+                    return true
+                }
+
+                var matchedCrop = crops[0]
+                var bestDist = Float.greatestFiniteMagnitude
+                var foundV2 = false
+                for crop in crops where crop.embeddingVersion == 2 {
+                    for seedRec in seedRecords where seedRec.embeddingVersion == 2 {
+                        if let d = FaceIdentityService.cosineDistance(crop.featurePrintData, seedRec.featurePrintData),
+                           d < bestDist {
+                            bestDist = d
+                            matchedCrop = crop
+                            foundV2 = true
+                        }
+                    }
+                }
+                if !foundV2 {
+                    matchedCrop = crops.max { lhs, rhs in
+                        max(lhs.boundingBox.width, lhs.boundingBox.height)
+                            < max(rhs.boundingBox.width, rhs.boundingBox.height)
+                    } ?? crops[0]
+                }
+
+                return !VisionAnalyzerService.isCornerPiPFace(matchedCrop.boundingBox)
+            }
         }
         peopleMatchTask = task
         let matches = await task.value
-        guard !Task.isCancelled else { return }
+        guard self.peopleMatchGeneration == generation, !task.isCancelled else { return }
 
         activePersonMatches = matches
         isMatchingPeople = false
@@ -1394,6 +2233,7 @@ public final class AppViewModel {
             id: groupID,
             name: finalName,
             seedFaces: activePersonSeeds,
+            negativeSeeds: activePersonNegativeSeeds,
             includedAssetIDs: Array(activePersonIncludedIDs),
             excludedAssetIDs: Array(activePersonExcludedIDs),
             threshold: activePersonThreshold,
@@ -1403,6 +2243,7 @@ public final class AppViewModel {
         await cacheStore.savePersonGroup(group)
         activePersonGroupID = groupID
         savedPeople = await cacheStore.loadSavedPeople()
+        rebuildEffectivePersonClusters()
         rebuildFilteredLibraryPhotos()
         showToast("Đã lưu nhóm \"\(finalName)\" (\(group.seedFaces.count) mẫu mặt · \(matchedIDs.count) ảnh).")
     }
@@ -1417,6 +2258,7 @@ public final class AppViewModel {
             selectedPersonID = nil
         }
         storySelectedPersonIDs.remove("saved_\(id)")
+        rebuildEffectivePersonClusters()
         rebuildFilteredLibraryPhotos()
         showToast("Đã xóa nhóm người đã lưu.")
     }
@@ -1446,20 +2288,34 @@ public final class AppViewModel {
     private func refreshSavedPeopleMatchesIfNeeded() async {
         guard !savedPeople.isEmpty, !allPhotos.isEmpty else { return }
         let candidates = allPhotos.filter { !$0.isVideo }
+        let scannedIDSet = Set(candidates.map(\.id))
         var updatedList: [SavedPersonGroup] = []
         for var group in savedPeople {
             let matches = await analyzer.matchPhotosForFaceSeeds(
                 seedFaces: group.seedFaces,
+                negativeSeeds: group.negativeSeeds,
                 candidates: candidates,
                 excludedAssetIDs: Set(group.excludedAssetIDs),
                 includedAssetIDs: Set(group.includedAssetIDs),
-                threshold: group.threshold
+                threshold: group.threshold,
+                soloFaceOnly: false
             )
-            group.matchedAssetIDs = matches.map(\.id)
+            // Scope-safe merge: preserve matches outside current scan scope (e.g. when scanning 30 days)
+            let outOfScopeMatches = group.matchedAssetIDs.filter { !scannedIDSet.contains($0) }
+            let inScopeMatches = matches.map(\.id)
+            var merged: [String] = []
+            var seen: Set<String> = []
+            for id in inScopeMatches + outOfScopeMatches {
+                if seen.insert(id).inserted {
+                    merged.append(id)
+                }
+            }
+            group.matchedAssetIDs = merged
             await cacheStore.savePersonGroup(group)
             updatedList.append(group)
         }
         savedPeople = updatedList
+        rebuildEffectivePersonClusters()
         rebuildFilteredLibraryPhotos()
     }
 
@@ -1517,16 +2373,20 @@ public final class AppViewModel {
         defer { isPerformingAction = false }
 
         do {
-            try await photoLibrary.deleteAssets(ids: idsToDelete)
+            try await deleteAssetsUnified(ids: idsToDelete)
             await cacheStore.deleteEntries(for: idsToDelete)
             await refreshCacheStats()
             let deletedSet = Set(idsToDelete)
             removeDeletedAssetIDsLocally(deletedSet)
             deletedCountThisSession += deletedSet.count
             freedBytesThisSession += bytesToFree
-            showToast("Đã chuyển \(deletedSet.count) ảnh vào Đã xóa gần đây (\(Formatters.fileSize(bytesToFree))).")
+            showToast(
+                isFolderScope
+                    ? t("Đã chuyển \(deletedSet.count) tệp vào Thùng rác macOS (\(Formatters.fileSize(bytesToFree))).", "Moved \(deletedSet.count) files to macOS Trash (\(Formatters.fileSize(bytesToFree))).")
+                    : t("Đã chuyển \(deletedSet.count) ảnh vào Đã xóa gần đây (\(Formatters.fileSize(bytesToFree))).", "Moved \(deletedSet.count) photos to Recently Deleted (\(Formatters.fileSize(bytesToFree))).")
+            )
         } catch {
-            handleError(error, context: "Không thể chuyển ảnh vào Đã xóa gần đây")
+            handleError(error, context: t("Không thể chuyển ảnh vào Đã xóa gần đây", "Failed to delete selected photos"))
         }
     }
 
@@ -1545,6 +2405,7 @@ public final class AppViewModel {
             if activePersonGroupID == savedPeople[idx].id {
                 activePersonName = trimmed
             }
+            rebuildEffectivePersonClusters()
             showToast("Đã đặt tên thành \"\(trimmed)\".")
             return
         }
@@ -1553,6 +2414,7 @@ public final class AppViewModel {
         if let idx = personClusters.firstIndex(where: { $0.id == clusterID }) {
             personClusters[idx].displayName = trimmed
         }
+        rebuildEffectivePersonClusters()
         showToast("Đã đặt tên thành \"\(trimmed)\".")
     }
 
@@ -1563,6 +2425,7 @@ public final class AppViewModel {
         let missingFromCandidates = allPhotos.filter { idSet.contains($0.id) && !existingIDs.contains($0.id) }
         if !missingFromCandidates.isEmpty {
             compressionCandidates.append(contentsOf: missingFromCandidates)
+            rebuildCompressionCaches()
         }
         selectedCompressionIDs.formUnion(idSet)
         selectedTab = .compression
@@ -1573,11 +2436,42 @@ public final class AppViewModel {
 
     public func toggleJunkSelection(_ id: String) {
         focusedJunkID = id
+        junkLastClickedID = id
         if selectedJunkIDs.contains(id) {
             selectedJunkIDs.remove(id)
         } else {
             selectedJunkIDs.insert(id)
         }
+    }
+
+    public func handleJunkTileClick(itemID: String, shiftPressed: Bool) {
+        let visible = filteredJunkItems
+        focusedJunkID = itemID
+        if shiftPressed,
+           let anchorID = junkLastClickedID,
+           let anchorIndex = visible.firstIndex(where: { $0.id == anchorID }),
+           let targetIndex = visible.firstIndex(where: { $0.id == itemID }) {
+            let lower = min(anchorIndex, targetIndex)
+            let upper = max(anchorIndex, targetIndex)
+            let shouldSelect = !selectedJunkIDs.contains(itemID)
+            for idx in lower...upper {
+                let id = visible[idx].id
+                if shouldSelect {
+                    selectedJunkIDs.insert(id)
+                } else {
+                    selectedJunkIDs.remove(id)
+                }
+            }
+            junkLastClickedID = itemID
+            return
+        }
+
+        if selectedJunkIDs.contains(itemID) {
+            selectedJunkIDs.remove(itemID)
+        } else {
+            selectedJunkIDs.insert(itemID)
+        }
+        junkLastClickedID = itemID
     }
 
     public func selectAllFilteredJunk() {
@@ -1586,8 +2480,29 @@ public final class AppViewModel {
         }
     }
 
+    public func selectAllNonPeopleJunk() {
+        let byCategory: [JunkItem]
+        switch junkFilter {
+        case .all:
+            byCategory = junkItems
+        case .category(let cat):
+            byCategory = junkItems.filter { $0.category == cat }
+        }
+        var count = 0
+        for item in byCategory where isNonPeopleJunk(item) {
+            selectedJunkIDs.insert(item.id)
+            count += 1
+        }
+        if count > 0 {
+            showToast("Đã chọn \(count) mục rác không có người.")
+        } else {
+            showToast("Không có mục rác nào không chứa người trong bộ lọc này.")
+        }
+    }
+
     public func deselectAllJunk() {
         selectedJunkIDs.removeAll()
+        junkLastClickedID = nil
     }
 
     public func deleteSelectedJunk() async {
@@ -1599,16 +2514,111 @@ public final class AppViewModel {
         defer { isPerformingAction = false }
 
         do {
-            try await photoLibrary.deleteAssets(ids: idsToDelete)
+            try await deleteAssetsUnified(ids: idsToDelete)
             await cacheStore.deleteEntries(for: idsToDelete)
             await refreshCacheStats()
             let deletedSet = Set(idsToDelete)
             removeDeletedAssetIDsLocally(deletedSet)
             deletedCountThisSession += deletedSet.count
             freedBytesThisSession += bytesToFree
-            showToast("Đã chuyển \(deletedSet.count) ảnh vào Đã xóa gần đây (\(Formatters.fileSize(bytesToFree))).")
+            showToast(
+                isFolderScope
+                    ? t("Đã chuyển \(deletedSet.count) tệp vào Thùng rác macOS (\(Formatters.fileSize(bytesToFree))).", "Moved \(deletedSet.count) files to macOS Trash (\(Formatters.fileSize(bytesToFree))).")
+                    : t("Đã chuyển \(deletedSet.count) ảnh vào Đã xóa gần đây (\(Formatters.fileSize(bytesToFree))).", "Moved \(deletedSet.count) photos to Recently Deleted (\(Formatters.fileSize(bytesToFree))).")
+            )
         } catch {
-            handleError(error, context: "Không thể chuyển ảnh vào Đã xóa gần đây")
+            handleError(error, context: t("Không thể chuyển ảnh vào Đã xóa gần đây", "Failed to delete junk items"))
+        }
+    }
+
+    // MARK: - Unified Delete & Metadata Merge Helpers
+
+    private func deleteAssetsUnified(ids: [String]) async throws {
+        guard !ids.isEmpty else { return }
+        if isFolderScope {
+            let urls = ids.compactMap { resolveFileURL(for: $0) }
+            guard !urls.isEmpty else { return }
+            _ = try folderScanner.trashFiles(at: urls)
+        } else {
+            try await photoLibrary.deleteAssets(ids: ids)
+        }
+    }
+
+    private func mergeMetadataBeforeDeleting(sourceIDs: [String], into targetID: String) async throws {
+        guard mergeMetadataOnDelete, !isFolderScope, !sourceIDs.isEmpty else { return }
+        try await photoLibrary.mergeMetadata(from: sourceIDs, into: targetID)
+    }
+
+    public func reapplyAutoMarkRule() {
+        guard !similarGroups.isEmpty else { return }
+        var updatedGroups: [SimilarGroup] = []
+        updatedGroups.reserveCapacity(similarGroups.count)
+        var updatedKeepMap: [UUID: Set<String>] = [:]
+        updatedKeepMap.reserveCapacity(similarGroups.count)
+
+        for group in similarGroups {
+            let bestID = VisionAnalyzerService.selectBestPhotoID(in: group.items, rule: autoMarkRule)
+            let updated = SimilarGroup(
+                id: group.id,
+                items: group.items,
+                recommendedKeepID: bestID,
+                captureDate: group.captureDate
+            )
+            updatedGroups.append(updated)
+            updatedKeepMap[group.id] = [bestID]
+        }
+
+        similarGroups = updatedGroups
+        keptSelectionByGroup = updatedKeepMap
+        rebuildSimilarCaches()
+    }
+
+    public func sendMarkedDuplicatesToReviewAlbum() async {
+        guard !similarGroups.isEmpty, !isPerformingAction else { return }
+        if isFolderScope {
+            showToast(
+                t(
+                    "Album Xem lại chỉ áp dụng cho Thư viện Apple Photos.",
+                    "Review Album is only available for Apple Photos library."
+                ),
+                isError: true
+            )
+            return
+        }
+
+        var allKeptIDs: Set<String> = []
+        var markedOrder: [String] = []
+        var markedSet: Set<String> = []
+
+        for group in similarGroups {
+            let kept = keptIDs(for: group)
+            allKeptIDs.formUnion(kept)
+            for item in group.items where !kept.contains(item.id) {
+                if markedSet.insert(item.id).inserted {
+                    markedOrder.append(item.id)
+                }
+            }
+        }
+        let idsToReview = markedOrder.filter { !allKeptIDs.contains($0) }
+        guard !idsToReview.isEmpty else {
+            showToast(t("Không có ảnh trùng nào được đánh dấu để gom vào Album Xem lại.", "No marked duplicates to send to Review Album."))
+            return
+        }
+
+        isPerformingAction = true
+        defer { isPerformingAction = false }
+
+        do {
+            try await photoLibrary.addAssetsToAlbum(ids: idsToReview, albumTitle: Self.reviewAlbumTitle)
+            albums = await photoLibrary.fetchAlbums()
+            showToast(
+                t(
+                    "Đã gom \(idsToReview.count) ảnh trùng vào album \"\(Self.reviewAlbumTitle)\" (chưa xóa).",
+                    "Added \(idsToReview.count) marked duplicates to \"\(Self.reviewAlbumTitle)\" (nothing deleted)."
+                )
+            )
+        } catch {
+            handleError(error, context: t("Không thể gom ảnh vào Album Xem lại", "Failed to add duplicates to Review Album"))
         }
     }
 
@@ -1744,7 +2754,10 @@ public final class AppViewModel {
         defer { isPerformingAction = false }
 
         do {
-            try await photoLibrary.deleteAssets(ids: idsToDelete)
+            if let winnerID = kept.contains(group.recommendedKeepID) ? group.recommendedKeepID : kept.first {
+                try await mergeMetadataBeforeDeleting(sourceIDs: idsToDelete, into: winnerID)
+            }
+            try await deleteAssetsUnified(ids: idsToDelete)
             await cacheStore.deleteEntries(for: idsToDelete)
             await refreshCacheStats()
             let deletedSet = Set(idsToDelete)
@@ -1752,9 +2765,13 @@ public final class AppViewModel {
             removeDeletedAssetIDsLocally(deletedSet)
             deletedCountThisSession += deletedSet.count
             freedBytesThisSession += bytesToFree
-            showToast("Giữ \(kept.count) · Đã chuyển \(deletedSet.count) ảnh vào Đã xóa gần đây.")
+            showToast(
+                isFolderScope
+                    ? t("Giữ \(kept.count) · Đã chuyển \(deletedSet.count) tệp vào Thùng rác macOS.", "Kept \(kept.count) · Moved \(deletedSet.count) files to Trash.")
+                    : t("Giữ \(kept.count) · Đã chuyển \(deletedSet.count) ảnh vào Đã xóa gần đây.", "Kept \(kept.count) · Moved \(deletedSet.count) photos to Recently Deleted.")
+            )
         } catch {
-            handleError(error, context: "Không thể chốt nhóm ảnh")
+            handleError(error, context: t("Không thể chốt nhóm ảnh", "Failed to commit photo group"))
         }
     }
 
@@ -1763,12 +2780,19 @@ public final class AppViewModel {
 
         var allKeptIDs: Set<String> = []
         var unselectedByID: [String: PhotoItem] = [:]
+        var mergePlans: [(sourceIDs: [String], targetID: String)] = []
 
         for group in similarGroups {
             let kept = keptIDs(for: group)
             allKeptIDs.formUnion(kept)
+            var groupDeletes: [String] = []
             for item in group.items where !kept.contains(item.id) {
                 unselectedByID[item.id] = item
+                groupDeletes.append(item.id)
+            }
+            if !groupDeletes.isEmpty,
+               let winnerID = kept.contains(group.recommendedKeepID) ? group.recommendedKeepID : kept.first {
+                mergePlans.append((sourceIDs: groupDeletes, targetID: winnerID))
             }
         }
 
@@ -1778,7 +2802,7 @@ public final class AppViewModel {
 
         let idsToDelete = Array(unselectedByID.keys)
         guard !idsToDelete.isEmpty else {
-            showToast("Không có ảnh trùng nào được đánh dấu xóa.")
+            showToast(t("Không có ảnh trùng nào được đánh dấu xóa.", "No duplicates are marked for deletion."))
             return
         }
 
@@ -1788,7 +2812,15 @@ public final class AppViewModel {
         defer { isPerformingAction = false }
 
         do {
-            try await photoLibrary.deleteAssets(ids: idsToDelete)
+            if mergeMetadataOnDelete && !isFolderScope {
+                for plan in mergePlans {
+                    let filteredSources = plan.sourceIDs.filter { !allKeptIDs.contains($0) }
+                    if !filteredSources.isEmpty {
+                        try await mergeMetadataBeforeDeleting(sourceIDs: filteredSources, into: plan.targetID)
+                    }
+                }
+            }
+            try await deleteAssetsUnified(ids: idsToDelete)
             await cacheStore.deleteEntries(for: idsToDelete)
             await refreshCacheStats()
             let deletedSet = Set(idsToDelete)
@@ -1798,12 +2830,17 @@ public final class AppViewModel {
             similarLastClickedByGroup.removeAll()
             currentGroupIndex = 0
             highlightedPhotoIndex = 0
+            rebuildSimilarCaches()
             removeDeletedAssetIDsLocally(deletedSet)
             deletedCountThisSession += deletedSet.count
             freedBytesThisSession += bytesToFree
-            showToast("Đã giữ \(allKeptIDs.count) ảnh · Chuyển \(deletedSet.count) ảnh trùng vào Đã xóa gần đây (\(Formatters.fileSize(bytesToFree))).")
+            showToast(
+                isFolderScope
+                    ? t("Đã giữ \(allKeptIDs.count) ảnh · Chuyển \(deletedSet.count) tệp trùng vào Thùng rác (\(Formatters.fileSize(bytesToFree))).", "Kept \(allKeptIDs.count) · Moved \(deletedSet.count) duplicates to Trash (\(Formatters.fileSize(bytesToFree))).")
+                    : t("Đã giữ \(allKeptIDs.count) ảnh · Chuyển \(deletedSet.count) ảnh trùng vào Đã xóa gần đây (\(Formatters.fileSize(bytesToFree))).", "Kept \(allKeptIDs.count) · Moved \(deletedSet.count) duplicates to Recently Deleted (\(Formatters.fileSize(bytesToFree))).")
+            )
         } catch {
-            handleError(error, context: "Không thể xóa hàng loạt ảnh trùng")
+            handleError(error, context: t("Không thể xóa hàng loạt ảnh trùng", "Failed to delete marked duplicates"))
         }
     }
 
@@ -1827,16 +2864,22 @@ public final class AppViewModel {
         var idsToDelete: [String] = []
         var bytesToFree: Int64 = 0
         var keptTotal = 0
+        var mergePlans: [(sourceIDs: [String], targetID: String)] = []
 
         for group in similarGroups {
             let bestID = group.recommendedKeepID
+            var groupDeletes: [String] = []
             for item in group.items {
                 if item.id == bestID {
                     keptTotal += 1
                 } else {
                     idsToDelete.append(item.id)
+                    groupDeletes.append(item.id)
                     bytesToFree += max(0, item.estimatedFileSize)
                 }
+            }
+            if !groupDeletes.isEmpty {
+                mergePlans.append((sourceIDs: groupDeletes, targetID: bestID))
             }
         }
 
@@ -1846,7 +2889,12 @@ public final class AppViewModel {
         defer { isPerformingAction = false }
 
         do {
-            try await photoLibrary.deleteAssets(ids: idsToDelete)
+            if mergeMetadataOnDelete && !isFolderScope {
+                for plan in mergePlans {
+                    try await mergeMetadataBeforeDeleting(sourceIDs: plan.sourceIDs, into: plan.targetID)
+                }
+            }
+            try await deleteAssetsUnified(ids: idsToDelete)
             await cacheStore.deleteEntries(for: idsToDelete)
             await refreshCacheStats()
             let deletedSet = Set(idsToDelete)
@@ -1856,12 +2904,18 @@ public final class AppViewModel {
             similarLastClickedByGroup.removeAll()
             currentGroupIndex = 0
             highlightedPhotoIndex = 0
+            rebuildSimilarCaches()
             removeDeletedAssetIDsLocally(deletedSet)
             deletedCountThisSession += deletedSet.count
             freedBytesThisSession += bytesToFree
-            showToast("Dọn nhanh xong: giữ \(keptTotal) ảnh đẹp nhất · xóa \(deletedSet.count) ảnh (\(Formatters.fileSize(bytesToFree))).")
+            showToast(
+                t(
+                    "Dọn nhanh xong: giữ \(keptTotal) ảnh đẹp nhất · xóa \(deletedSet.count) ảnh (\(Formatters.fileSize(bytesToFree))).",
+                    "Quick clean done: kept \(keptTotal) winners · removed \(deletedSet.count) duplicates (\(Formatters.fileSize(bytesToFree)))."
+                )
+            )
         } catch {
-            handleError(error, context: "Không thể dọn nhanh tất cả nhóm")
+            handleError(error, context: t("Không thể dọn nhanh tất cả nhóm", "Failed to quick-clean all groups"))
         }
     }
 
@@ -1873,6 +2927,7 @@ public final class AppViewModel {
             similarLastClickedByGroup.removeValue(forKey: groupID)
             currentGroupIndex = similarGroups.isEmpty ? 0 : min(currentGroupIndex, similarGroups.count - 1)
             highlightedPhotoIndex = 0
+            rebuildSimilarCaches()
         }
     }
 
@@ -1908,6 +2963,18 @@ public final class AppViewModel {
         await runVisualSearch()
     }
 
+    /// Synchronous debounced scheduler for the Visual Search similarity slider (120ms debounce).
+    public func scheduleVisualSearchThresholdUpdate(_ newThreshold: Double) {
+        visualSearchThreshold = newThreshold
+        visualDebounceTask?.cancel()
+        guard visualSearchQueryAssetID != nil || visualSearchQueryImage != nil else { return }
+        visualDebounceTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, let self else { return }
+            await self.runVisualSearch()
+        }
+    }
+
     public func rerunVisualSearchWithCurrentThreshold() async {
         guard visualSearchQueryAssetID != nil || visualSearchQueryImage != nil else { return }
         await runVisualSearch()
@@ -1915,13 +2982,22 @@ public final class AppViewModel {
 
     private func runVisualSearch() async {
         visualSearchTask?.cancel()
+        visualSearchGeneration &+= 1
+        let generation = visualSearchGeneration
 
         let candidates: [PhotoItem]
         if allPhotos.isEmpty {
-            candidates = await photoLibrary.fetchAssets(scope: selectedScope.toScanScope())
+            if case .folder(let folderURL) = selectedScope {
+                candidates = await folderScanner.scanFolder(at: folderURL)
+            } else {
+                candidates = await photoLibrary.fetchAssets(scope: selectedScope.toScanScope())
+            }
+            guard self.visualSearchGeneration == generation else { return }
             if allPhotos.isEmpty && !candidates.isEmpty {
                 allPhotos = candidates
+                rebuildLibraryCategoryCounts()
                 rebuildFilteredLibraryPhotos()
+                rebuildStorageBreakdown()
             }
         } else {
             candidates = allPhotos
@@ -1931,16 +3007,21 @@ public final class AppViewModel {
         let queryAssetID = visualSearchQueryAssetID
         let queryCGImage = visualSearchQueryImage?.cgImage(forProposedRect: nil, context: nil, hints: nil)
         let library = photoLibrary
+        let scanner = folderScanner
+        let urlMap = folderURLByID
         let visionAnalyzer = analyzer
 
         isSearchingVisual = true
-        let task = Task<[VisualSearchMatch], Never> {
+        let task = Task.detached(priority: .userInitiated) { () -> [VisualSearchMatch] in
             if let assetID = queryAssetID {
                 return await visionAnalyzer.findSimilarPhotos(
                     toAssetID: assetID,
                     candidates: candidates,
                     imageLoader: { id, size in
-                        await library.loadCGImage(assetID: id, targetSize: size)
+                        if let fileURL = urlMap[id] {
+                            return scanner.loadCGImage(at: fileURL, maxDimension: max(size.width, size.height))
+                        }
+                        return await library.loadCGImage(assetID: id, targetSize: size)
                     },
                     maxDistance: maxDist,
                     maxResults: 200
@@ -1957,7 +3038,7 @@ public final class AppViewModel {
         }
         visualSearchTask = task
         let matches = await task.value
-        guard !Task.isCancelled else { return }
+        guard self.visualSearchGeneration == generation, !task.isCancelled else { return }
 
         visualSearchMatches = matches
         selectedVisualSearchIDs.formIntersection(Set(matches.map(\.id)))
@@ -1994,16 +3075,20 @@ public final class AppViewModel {
         defer { isPerformingAction = false }
 
         do {
-            try await photoLibrary.deleteAssets(ids: idsToDelete)
+            try await deleteAssetsUnified(ids: idsToDelete)
             await cacheStore.deleteEntries(for: idsToDelete)
             await refreshCacheStats()
             let deletedSet = Set(idsToDelete)
             removeDeletedAssetIDsLocally(deletedSet)
             deletedCountThisSession += deletedSet.count
             freedBytesThisSession += bytesToFree
-            showToast("Đã chuyển \(deletedSet.count) ảnh vào Đã xóa gần đây (\(Formatters.fileSize(bytesToFree))).")
+            showToast(
+                isFolderScope
+                    ? t("Đã chuyển \(deletedSet.count) tệp vào Thùng rác macOS (\(Formatters.fileSize(bytesToFree))).", "Moved \(deletedSet.count) files to macOS Trash (\(Formatters.fileSize(bytesToFree))).")
+                    : t("Đã chuyển \(deletedSet.count) ảnh vào Đã xóa gần đây (\(Formatters.fileSize(bytesToFree))).", "Moved \(deletedSet.count) photos to Recently Deleted (\(Formatters.fileSize(bytesToFree))).")
+            )
         } catch {
-            handleError(error, context: "Không thể xóa ảnh đã chọn")
+            handleError(error, context: t("Không thể xóa ảnh đã chọn", "Failed to delete selected photos"))
         }
     }
 
@@ -2014,20 +3099,28 @@ public final class AppViewModel {
     // MARK: - Compression Actions
 
     public func loadCompressionCandidatesIfNeeded() async {
-        guard isAuthorized else { return }
+        guard isAuthorized || isFolderScope else { return }
         if allPhotos.isEmpty {
-            let fetched = await photoLibrary.fetchAssets(scope: selectedScope.toScanScope())
+            let fetched: [PhotoItem]
+            if case .folder(let folderURL) = selectedScope {
+                fetched = await folderScanner.scanFolder(at: folderURL)
+            } else {
+                fetched = await photoLibrary.fetchAssets(scope: selectedScope.toScanScope())
+            }
             allPhotos = fetched
+            rebuildLibraryCategoryCounts()
             rebuildFilteredLibraryPhotos()
+            rebuildStorageBreakdown()
         }
 
         if compressionCandidates.isEmpty {
             compressionCandidates = allPhotos.filter { item in
-                item.isVideo || item.estimatedFileSize >= 1_500_000 || (item.pixelWidth * item.pixelHeight >= 4_000_000)
+                item.isVideo || item.isLivePhoto || item.estimatedFileSize >= 1_500_000 || (item.pixelWidth * item.pixelHeight >= 4_000_000)
             }
+            rebuildCompressionCaches()
         }
 
-        guard !didLoadExactCompressionSizes, !isLoadingCompressionSizes else { return }
+        guard !isFolderScope, !didLoadExactCompressionSizes, !isLoadingCompressionSizes else { return }
         let idsToMeasure = Array(
             compressionCandidates
                 .sorted { $0.estimatedFileSize > $1.estimatedFileSize }
@@ -2043,6 +3136,9 @@ public final class AppViewModel {
         }
         didLoadExactCompressionSizes = true
         isLoadingCompressionSizes = false
+        rebuildCompressionCaches()
+        rebuildSelectedLibraryBytes()
+        rebuildStorageBreakdown()
         if librarySort == .largest {
             rebuildFilteredLibraryPhotos()
         }
@@ -2058,7 +3154,10 @@ public final class AppViewModel {
 
     public func selectTopHeaviestCompressionCandidates(_ count: Int = 20) {
         let eligible = filteredCompressionCandidates.filter { item in
-            !(skipLivePhotosInCompression && item.isLivePhoto)
+            if compressionFilter == .livePhotos {
+                return item.isLivePhoto
+            }
+            return !(skipLivePhotosInCompression && item.isLivePhoto)
         }
         selectedCompressionIDs = Set(eligible.prefix(count).map(\.id))
     }
@@ -2068,19 +3167,68 @@ public final class AppViewModel {
     }
 
     public func previewCompression(for assetID: String) async {
-        isLoadingCompressionPreview = true
-        defer { isLoadingCompressionPreview = false }
+        compressionPreviewTask?.cancel()
+        compressionPreviewGeneration &+= 1
+        let generation = compressionPreviewGeneration
 
-        async let previewResult = compressor.previewCompression(assetID: assetID, preset: compressionPreset)
-        async let origImg = fullImage(for: assetID, maxDimension: 1200)
-        let (result, img) = await (previewResult, origImg)
-        compressionPreview = result
-        compressionPreviewOriginalImage = img
+        isLoadingCompressionPreview = true
+        let mediaCompressor = compressor
+        let preset = compressionPreset
+        let library = photoLibrary
+
+        let task = Task.detached(priority: .userInitiated) { () -> (CompressionPreviewResult?, NSImage?, NSImage?) in
+            async let previewResult = mediaCompressor.previewCompression(assetID: assetID, preset: preset)
+            async let origImg = library.loadFullImage(assetID: assetID, maxDimension: 1200)
+            let (result, img) = await (previewResult, origImg)
+            if Task.isCancelled { return (nil, nil, nil) }
+            let compressedImg: NSImage?
+            if let data = result?.previewImageData {
+                compressedImg = Self.decodeDownscaledImage(from: data, maxDimension: 1200)
+            } else {
+                compressedImg = nil
+            }
+            return (result, img, compressedImg)
+        }
+
+        compressionPreviewTask = Task {
+            let (result, origImg, compressedImg) = await task.value
+            await MainActor.run {
+                guard self.compressionPreviewGeneration == generation, !task.isCancelled else { return }
+                self.compressionPreview = result
+                self.compressionPreviewOriginalImage = origImg
+                self.compressionPreviewCompressedImage = compressedImg
+                self.isLoadingCompressionPreview = false
+            }
+        }
+        await compressionPreviewTask?.value
+    }
+
+    private nonisolated static func decodeDownscaledImage(from data: Data, maxDimension: Int) -> NSImage? {
+        autoreleasepool {
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+                return NSImage(data: data)
+            }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxDimension,
+                kCGImageSourceShouldCacheImmediately: true
+            ]
+            if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                return NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+            }
+            return NSImage(data: data)
+        }
     }
 
     public func clearCompressionPreview() {
+        compressionPreviewGeneration &+= 1
+        compressionPreviewTask?.cancel()
+        compressionPreviewTask = nil
         compressionPreview = nil
         compressionPreviewOriginalImage = nil
+        compressionPreviewCompressedImage = nil
+        isLoadingCompressionPreview = false
     }
 
     public func startCompression() {
@@ -2157,8 +3305,108 @@ public final class AppViewModel {
         if isCompressing {
             isCompressing = false
             compressionProgress = nil
-            showToast("Đã dừng quá trình nén.")
+            showToast(t("Đã dừng quá trình nén.", "Compression cancelled."))
         }
+    }
+
+    public var selectedLivePhotoCount: Int {
+        let selectedLive = compressionCandidates.filter { selectedCompressionIDs.contains($0.id) && $0.isLivePhoto }.count
+        if selectedLive > 0 { return selectedLive }
+        if compressionFilter == .livePhotos {
+            return filteredCompressionCandidates.filter(\.isLivePhoto).count
+        }
+        return 0
+    }
+
+    public func convertSelectedLivePhotosToStatic() async {
+        guard !isCompressing, !isPerformingAction else { return }
+        if isFolderScope {
+            showToast(
+                t(
+                    "Chuyển Live Photo → Ảnh tĩnh HEIC chỉ áp dụng cho Thư viện Apple Photos.",
+                    "Live Photo to Static HEIC conversion is only available for Apple Photos library."
+                ),
+                isError: true
+            )
+            return
+        }
+
+        let selectedLiveIDs = compressionCandidates
+            .filter { selectedCompressionIDs.contains($0.id) && $0.isLivePhoto }
+            .map(\.id)
+        let targetIDs: [String]
+        if !selectedLiveIDs.isEmpty {
+            targetIDs = selectedLiveIDs
+        } else if compressionFilter == .livePhotos {
+            targetIDs = filteredCompressionCandidates.filter(\.isLivePhoto).map(\.id)
+        } else {
+            targetIDs = []
+        }
+
+        guard !targetIDs.isEmpty else {
+            showToast(t("Chưa chọn Live Photo nào để chuyển sang ảnh tĩnh HEIC.", "No Live Photos selected to convert."))
+            return
+        }
+
+        isCompressing = true
+        compressionProgress = CompressionBatchProgress(
+            completed: 0,
+            total: targetIDs.count,
+            currentAssetID: targetIDs.first ?? "",
+            phase: t(
+                "Đang chuyển \(targetIDs.count) Live Photo sang ảnh tĩnh HEIC...",
+                "Converting \(targetIDs.count) Live Photos to static HEIC..."
+            )
+        )
+
+        let preset = compressionPreset
+        let mediaCompressor = compressor
+        let cache = cacheStore
+
+        let result = await mediaCompressor.convertLivePhotosToStaticHEIC(
+            assetIDs: targetIDs,
+            preset: preset,
+            minSavingsRatio: 0.15,
+            progress: { [weak self] progress in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isCompressing else { return }
+                    self.compressionProgress = progress
+                }
+            }
+        )
+
+        if !result.replacedOriginalIDs.isEmpty {
+            await cache.deleteEntries(for: result.replacedOriginalIDs)
+        }
+
+        isCompressing = false
+        compressionProgress = nil
+        lastCompressionResult = result
+
+        if !result.replacedOriginalIDs.isEmpty {
+            let replacedSet = Set(result.replacedOriginalIDs)
+            removeDeletedAssetIDsLocally(replacedSet)
+            freedBytesThisSession += result.savedBytes
+        }
+        selectedCompressionIDs.subtract(result.replacedOriginalIDs)
+        await refreshCacheStats()
+
+        var parts: [String] = [
+            t(
+                "Đã chuyển \(result.compressedCount) Live Photo → ảnh tĩnh HEIC",
+                "Converted \(result.compressedCount) Live Photos → static HEIC"
+            )
+        ]
+        if result.savedBytes > 0 {
+            parts.append(t("tiết kiệm \(Formatters.fileSize(result.savedBytes))", "saved \(Formatters.fileSize(result.savedBytes))"))
+        }
+        if result.skippedMinimalSavings > 0 {
+            parts.append(t("bỏ qua \(result.skippedMinimalSavings) ít giảm", "skipped \(result.skippedMinimalSavings) minimal"))
+        }
+        if result.failedCount > 0 {
+            parts.append(t("\(result.failedCount) lỗi", "\(result.failedCount) failed"))
+        }
+        showToast(parts.joined(separator: " · "))
     }
 
     // MARK: - Story Picker & Journey Video Maker Actions
@@ -2184,7 +3432,8 @@ public final class AppViewModel {
             selectedCategories: [],
             dateRange: nil,
             excludeClosedEyes: storyExcludeClosedEyes,
-            excludeJunkIDs: Set(junkItems.map(\.id))
+            excludeJunkIDs: Set(junkItems.map(\.id)),
+            includeSameTripPhotos: storyIncludeSameTripPhotos
         )
 
         let picked = VisionAnalyzerService.autoPickStoryPhotos(
@@ -2202,20 +3451,85 @@ public final class AppViewModel {
             return
         }
 
-        setStoryPickedPhotos(picked)
+        setStoryPickedPhotos(picked, preserveExistingOrderWhenShuffled: false)
         showToast("Đã tự chọn \(picked.count) ảnh đẹp nhất trải đều theo dòng thời gian.")
     }
 
-    private func setStoryPickedPhotos(_ photos: [PhotoItem]) {
-        var uniqueByID: [String: PhotoItem] = [:]
+    public func shuffleStoryPickedPhotos() {
+        guard storyPickedPhotos.count >= 2 else {
+            storyOrderMode = .shuffled
+            return
+        }
+        let previousIDs = storyPickedPhotos.map(\.id)
+        var candidate = storyPickedPhotos
+        for _ in 0..<4 {
+            candidate.shuffle()
+            if candidate.map(\.id) != previousIDs {
+                break
+            }
+        }
+        storyPickedPhotos = candidate
+        storyOrderMode = .shuffled
+        showToast("Đã xáo trộn thứ tự \(storyPickedPhotos.count) ảnh.")
+    }
+
+    public func applyStoryOrder(_ mode: StoryOrderMode) {
+        if mode == .shuffled {
+            shuffleStoryPickedPhotos()
+            return
+        }
+        storyOrderMode = mode
+        storyPickedPhotos = sortedStoryPhotos(storyPickedPhotos, by: mode)
+    }
+
+    private func sortedStoryPhotos(_ photos: [PhotoItem], by mode: StoryOrderMode) -> [PhotoItem] {
+        switch mode {
+        case .oldestFirst:
+            return photos.sorted {
+                ($0.creationDate ?? .distantPast) < ($1.creationDate ?? .distantPast)
+            }
+        case .newestFirst:
+            return photos.sorted {
+                ($0.creationDate ?? .distantPast) > ($1.creationDate ?? .distantPast)
+            }
+        case .bestFirst:
+            return photos.sorted { lhs, rhs in
+                if lhs.qualityScore != rhs.qualityScore {
+                    return lhs.qualityScore > rhs.qualityScore
+                }
+                if lhs.isFavorite != rhs.isFavorite {
+                    return lhs.isFavorite && !rhs.isFavorite
+                }
+                return (lhs.creationDate ?? .distantPast) < (rhs.creationDate ?? .distantPast)
+            }
+        case .shuffled:
+            return photos
+        }
+    }
+
+    private func setStoryPickedPhotos(_ photos: [PhotoItem], preserveExistingOrderWhenShuffled: Bool = true) {
+        var orderedUnique: [PhotoItem] = []
+        var seen: Set<String> = []
         for item in photos where !item.isVideo {
-            uniqueByID[item.id] = item
+            if seen.insert(item.id).inserted {
+                orderedUnique.append(item)
+            } else if let idx = orderedUnique.firstIndex(where: { $0.id == item.id }) {
+                orderedUnique[idx] = item
+            }
         }
-        let sorted = uniqueByID.values.sorted {
-            ($0.creationDate ?? .distantPast) < ($1.creationDate ?? .distantPast)
+
+        if storyOrderMode == .shuffled {
+            if preserveExistingOrderWhenShuffled {
+                storyPickedPhotos = orderedUnique
+            } else {
+                var shuffled = orderedUnique
+                shuffled.shuffle()
+                storyPickedPhotos = shuffled
+            }
+        } else {
+            storyPickedPhotos = sortedStoryPhotos(orderedUnique, by: storyOrderMode)
         }
-        storyPickedPhotos = sorted
-        storyPickedIDs = Set(sorted.map(\.id))
+        storyPickedIDs = Set(storyPickedPhotos.map(\.id))
     }
 
     private func resolvePhotoItem(byID id: String) -> PhotoItem? {
@@ -2306,7 +3620,7 @@ public final class AppViewModel {
             NSWorkspace.shared.open(directory)
             showToast("Đã xuất \(exportedURLs.count) ảnh đánh số vào thư mục \(directory.lastPathComponent).")
         } catch {
-            handleError(error, context: "Không thể xuất thư mục ảnh")
+            handleError(error, context: t("Không thể xuất thư mục ảnh", "Failed to export numbered photos"))
         }
     }
 
@@ -2314,7 +3628,10 @@ public final class AppViewModel {
         let photos = storyPickedPhotos
         guard !photos.isEmpty, !isExportingVideo else { return }
 
-        cancelJourneyVideoExport()
+        videoExportTask?.cancel()
+        videoExportGeneration &+= 1
+        let generation = videoExportGeneration
+
         isExportingVideo = true
         videoExportProgress = VideoExportProgress(
             completedFrames: 0,
@@ -2341,6 +3658,8 @@ public final class AppViewModel {
 
         let exporter = videoExporter
         let library = photoLibrary
+        let scanner = folderScanner
+        let urlMap = folderURLByID
 
         videoExportTask = Task { [weak self] in
             guard let self else { return }
@@ -2349,17 +3668,21 @@ public final class AppViewModel {
                     photos: photos,
                     options: options,
                     imageLoader: { assetID, size in
-                        await library.loadCGImage(assetID: assetID, targetSize: size)
+                        if let fileURL = urlMap[assetID] {
+                            return scanner.loadCGImage(at: fileURL, maxDimension: max(size.width, size.height))
+                        }
+                        return await library.loadCGImage(assetID: assetID, targetSize: size)
                     },
                     progress: { [weak self] progress in
                         Task { @MainActor [weak self] in
-                            guard let self, self.isExportingVideo else { return }
+                            guard let self, self.videoExportGeneration == generation, self.isExportingVideo else { return }
                             self.videoExportProgress = progress
                         }
                     }
                 )
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
+                    guard self.videoExportGeneration == generation else { return }
                     self.isExportingVideo = false
                     self.videoExportProgress = nil
                     self.lastExportedVideoResult = result
@@ -2370,12 +3693,14 @@ public final class AppViewModel {
                 }
             } catch is CancellationError {
                 await MainActor.run {
+                    guard self.videoExportGeneration == generation else { return }
                     self.isExportingVideo = false
                     self.videoExportProgress = nil
                     self.showToast("Đã dừng xuất video.")
                 }
             } catch {
                 await MainActor.run {
+                    guard self.videoExportGeneration == generation else { return }
                     self.isExportingVideo = false
                     self.videoExportProgress = nil
                     self.handleError(error, context: "Không thể xuất video hành trình")
@@ -2385,6 +3710,7 @@ public final class AppViewModel {
     }
 
     public func cancelJourneyVideoExport() {
+        videoExportGeneration &+= 1
         videoExportTask?.cancel()
         videoExportTask = nil
         if isExportingVideo {
@@ -2446,17 +3772,77 @@ public final class AppViewModel {
         activePersonMatches.removeAll { deletedSet.contains($0.id) }
         activePersonIncludedIDs.subtract(deletedSet)
         activePersonSeeds.removeAll { deletedSet.contains($0.assetID) }
+        activePersonNegativeSeeds.removeAll { deletedSet.contains($0.assetID) }
 
         personClusters = personClusters.compactMap { cluster in
             let remaining = cluster.assetIDs.filter { !deletedSet.contains($0) }
             guard !remaining.isEmpty else { return nil }
+            let repDeleted = !remaining.contains(cluster.representativeAssetID)
+            let newRepID = repDeleted ? remaining[0] : cluster.representativeAssetID
+            let newFaceBox: CGRect
+            if repDeleted, let fallbackCrop = cachedFaceCropsByAsset[newRepID]?.first {
+                newFaceBox = fallbackCrop.boundingBox
+            } else if repDeleted {
+                newFaceBox = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+            } else {
+                newFaceBox = cluster.representativeFaceBox
+            }
             return PersonCluster(
                 id: cluster.id,
                 displayName: cluster.displayName,
-                representativeAssetID: remaining.contains(cluster.representativeAssetID) ? cluster.representativeAssetID : remaining[0],
-                representativeFaceBox: cluster.representativeFaceBox,
+                representativeAssetID: newRepID,
+                representativeFaceBox: newFaceBox,
                 assetIDs: remaining
             )
+        }
+
+        // Prune deleted asset IDs from savedPeople and persist changes asynchronously
+        var modifiedSavedGroups: [SavedPersonGroup] = []
+        var deletedSavedGroupIDs: [String] = []
+        savedPeople = savedPeople.compactMap { group in
+            let prunedSeeds = group.seedFaces.filter { !deletedSet.contains($0.assetID) }
+            let prunedNegs = group.negativeSeeds.filter { !deletedSet.contains($0.assetID) }
+            let prunedIncluded = group.includedAssetIDs.filter { !deletedSet.contains($0) }
+            let prunedExcluded = group.excludedAssetIDs.filter { !deletedSet.contains($0) }
+            let prunedMatched = group.matchedAssetIDs.filter { !deletedSet.contains($0) }
+
+            let changed = prunedSeeds.count != group.seedFaces.count
+                || prunedNegs.count != group.negativeSeeds.count
+                || prunedIncluded.count != group.includedAssetIDs.count
+                || prunedExcluded.count != group.excludedAssetIDs.count
+                || prunedMatched.count != group.matchedAssetIDs.count
+
+            guard !prunedSeeds.isEmpty else {
+                deletedSavedGroupIDs.append(group.id)
+                return nil
+            }
+            let updated = SavedPersonGroup(
+                id: group.id,
+                name: group.name,
+                seedFaces: prunedSeeds,
+                negativeSeeds: prunedNegs,
+                includedAssetIDs: prunedIncluded,
+                excludedAssetIDs: prunedExcluded,
+                threshold: group.threshold,
+                matchedAssetIDs: prunedMatched
+            )
+            if changed {
+                modifiedSavedGroups.append(updated)
+            }
+            return updated
+        }
+        if !modifiedSavedGroups.isEmpty || !deletedSavedGroupIDs.isEmpty {
+            let store = cacheStore
+            let toSave = modifiedSavedGroups
+            let toDelete = deletedSavedGroupIDs
+            Task.detached(priority: .utility) {
+                for group in toSave {
+                    await store.savePersonGroup(group)
+                }
+                for id in toDelete {
+                    await store.deletePersonGroup(id: id)
+                }
+            }
         }
 
         visualSearchMatches.removeAll { deletedSet.contains($0.id) }
@@ -2485,8 +3871,8 @@ public final class AppViewModel {
                 similarLastClickedByGroup.removeValue(forKey: group.id)
                 continue
             }
-            if deletedSet.contains(group.recommendedKeepID), let first = group.items.first {
-                group.recommendedKeepID = first.id
+            if deletedSet.contains(group.recommendedKeepID) {
+                group.recommendedKeepID = VisionAnalyzerService.selectBestPhotoID(in: group.items, rule: autoMarkRule)
             }
             if var kept = keptSelectionByGroup[group.id] {
                 kept.subtract(deletedSet)
@@ -2501,8 +3887,15 @@ public final class AppViewModel {
         currentGroupIndex = similarGroups.isEmpty ? 0 : min(currentGroupIndex, similarGroups.count - 1)
         highlightedPhotoIndex = 0
 
+        rebuildEffectivePersonClusters()
+        rebuildLibraryCategoryCounts()
         rebuildFilteredLibraryPhotos()
+        rebuildSelectedLibraryBytes()
+        rebuildJunkCaches()
+        rebuildSimilarCaches()
+        rebuildCompressionCaches()
         rebuildUnmatchedPhotosWithFaces()
+        rebuildStorageBreakdown()
     }
 
     public func showToast(_ text: String, isError: Bool = false) {

@@ -8,7 +8,7 @@ public struct SimilarPickerView: View {
     @State private var showQuickCleanConfirm = false
     @State private var showBulkDeleteConfirm = false
     @State private var showCriteriaPopover = false
-    @State private var keyMonitor: Any?
+    @State private var keyMonitor = LocalKeyMonitor()
 
     public init(viewModel: AppViewModel) {
         self.viewModel = viewModel
@@ -72,61 +72,119 @@ public struct SimilarPickerView: View {
         }
     }
 
-    // MARK: - Top Mode Switcher, Filter Pills, Global Controls & Criteria Popover
+    // MARK: - Top Mode Switcher, Filter Pills, Auto-Mark Rule, Metadata Merge & Review Album
 
     private var modeAndFilterBar: some View {
-        HStack(spacing: 10) {
-            Picker("Chế độ xem", selection: $viewModel.similarViewMode) {
-                ForEach(SimilarViewMode.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
+        let markedCount = viewModel.allGroupsSelectionSummary.deleteCount
+
+        return VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Picker(viewModel.t("Chế độ xem", "View Mode"), selection: $viewModel.similarViewMode) {
+                    ForEach(SimilarViewMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
                 }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 220)
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 220)
 
-            if viewModel.similarViewMode == .allGroups {
-                Divider()
-                    .frame(height: 16)
+                if viewModel.similarViewMode == .allGroups {
+                    Divider()
+                        .frame(height: 16)
 
-                HStack(spacing: 6) {
-                    ForEach(SimilarGroupFilter.allCases) { filter in
-                        QuietFilterChip(
-                            title: filter.rawValue,
-                            count: viewModel.similarGroupCount(for: filter),
-                            isSelected: viewModel.similarGroupFilter == filter
-                        ) {
-                            viewModel.similarGroupFilter = filter
+                    HStack(spacing: 6) {
+                        ForEach(SimilarGroupFilter.allCases) { filter in
+                            QuietFilterChip(
+                                title: filter.rawValue,
+                                count: viewModel.similarGroupCount(for: filter),
+                                isSelected: viewModel.similarGroupFilter == filter
+                            ) {
+                                viewModel.similarGroupFilter = filter
+                            }
                         }
                     }
                 }
-            }
 
-            Spacer()
+                Spacer()
 
-            if viewModel.similarViewMode == .allGroups {
-                Button("Giữ tất cả (Bỏ xóa)") {
-                    viewModel.keepAllAcrossAllGroups()
+                if viewModel.similarViewMode == .allGroups {
+                    Button(viewModel.t("Giữ tất cả (Bỏ xóa)", "Keep All")) {
+                        viewModel.keepAllAcrossAllGroups()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(viewModel.isPerformingAction)
+
+                    Button(viewModel.t("Tự chọn lại đề xuất", "Reset Auto-Mark")) {
+                        viewModel.resetAllGroupsToRecommended()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(viewModel.isPerformingAction)
+                }
+
+                Button(viewModel.t("Tiêu chí chọn ảnh?", "Scoring Criteria?")) {
+                    showCriteriaPopover.toggle()
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .disabled(viewModel.isPerformingAction)
+                .popover(isPresented: $showCriteriaPopover, arrowEdge: .bottom) {
+                    ScoringCriteriaPopover()
+                }
+            }
 
-                Button("Tự chọn lại đề xuất") {
-                    viewModel.resetAllGroupsToRecommended()
+            HStack(spacing: 12) {
+                HStack(spacing: 6) {
+                    Text(viewModel.t("Quy tắc giữ:", "Auto-mark:"))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DesignTokens.secondaryText)
+
+                    Picker(viewModel.t("Quy tắc tự chọn ảnh giữ", "Auto-Mark Rule"), selection: $viewModel.autoMarkRule) {
+                        ForEach(AutoMarkRule.allCases) { rule in
+                            Text(L10n.autoMarkRuleName(rule, lang: viewModel.appLanguage)).tag(rule)
+                        }
+                    }
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(width: 205)
+                    .disabled(viewModel.isPerformingAction)
+                }
+
+                Toggle(
+                    viewModel.t("Gộp Yêu thích & Album", "Merge Favorites & Albums"),
+                    isOn: $viewModel.mergeMetadataOnDelete
+                )
+                .toggleStyle(.checkbox)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(DesignTokens.primaryText)
+                .disabled(viewModel.isPerformingAction || viewModel.isFolderScope)
+                .help(
+                    viewModel.t(
+                        "Trước khi xóa ảnh trùng, tự động chuyển trạng thái Yêu thích và toàn bộ Album của ảnh trùng sang ảnh giữ lại.",
+                        "Before deleting duplicates, automatically transfer Favorites and Album memberships to the kept winner."
+                    )
+                )
+
+                Spacer()
+
+                Button {
+                    Task { await viewModel.sendMarkedDuplicatesToReviewAlbum() }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "rectangle.stack.badge.plus")
+                            .font(.system(size: 11, weight: .medium))
+                        Text(viewModel.t("Gom vào Album Xem lại", "Send to Review Album"))
+                    }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .disabled(viewModel.isPerformingAction)
-            }
-
-            Button("Tiêu chí chọn ảnh?") {
-                showCriteriaPopover.toggle()
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .popover(isPresented: $showCriteriaPopover, arrowEdge: .bottom) {
-                ScoringCriteriaPopover()
+                .disabled(markedCount == 0 || viewModel.isPerformingAction || viewModel.isFolderScope)
+                .help(
+                    viewModel.t(
+                        "Thêm \(markedCount) ảnh trùng đang đánh dấu vào album \"\(AppViewModel.reviewAlbumTitle)\" trong Apple Photos mà không xóa.",
+                        "Add \(markedCount) marked duplicates to \"\(AppViewModel.reviewAlbumTitle)\" in Apple Photos without deleting."
+                    )
+                )
             }
         }
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
@@ -138,9 +196,7 @@ public struct SimilarPickerView: View {
 
     private var multiGroupWorkspace: some View {
         let displayedGroups = viewModel.filteredSimilarGroups
-        let indexByGroupID: [UUID: Int] = Dictionary(
-            uniqueKeysWithValues: viewModel.similarGroups.enumerated().map { ($0.element.id, $0.offset + 1) }
-        )
+        let indexByGroupID = viewModel.cachedSimilarGroupIndexByID
 
         return VStack(spacing: 0) {
             if displayedGroups.isEmpty {
@@ -284,6 +340,7 @@ public struct SimilarPickerView: View {
                                 viewModel.sendToCompression(assetIDs: [item.id])
                             }
                         )
+                        .equatable()
                     }
                 }
             }
@@ -835,20 +892,13 @@ public struct SimilarPickerView: View {
     // MARK: - Keyboard Shortcut Monitor (Focus mode: 1-9, Enter, H, ←/→, Space)
 
     private func installKeyMonitor() {
-        removeKeyMonitor()
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let consumed: Bool = MainActor.assumeIsolated {
-                handleKeyEvent(event)
-            }
-            return consumed ? nil : event
+        keyMonitor.start { event in
+            handleKeyEvent(event)
         }
     }
 
     private func removeKeyMonitor() {
-        if let keyMonitor {
-            NSEvent.removeMonitor(keyMonitor)
-            self.keyMonitor = nil
-        }
+        keyMonitor.stop()
     }
 
     private func handleKeyEvent(_ event: NSEvent) -> Bool {
@@ -1022,10 +1072,12 @@ private struct SimilarPhotoTileView: View, Equatable {
             }
             .frame(width: 185, height: 155)
             .contentShape(Rectangle())
-            .onTapGesture(count: 2, perform: onDoubleTap)
-            .onTapGesture(count: 1) {
-                onTap(NSEvent.modifierFlags.contains(.shift))
-            }
+            .instantClick(
+                onSingleClick: {
+                    onTap(NSEvent.modifierFlags.contains(.shift))
+                },
+                onDoubleClick: onDoubleTap
+            )
 
             VStack(alignment: .leading, spacing: 3) {
                 if !tags.isEmpty {
@@ -1056,10 +1108,12 @@ private struct SimilarPhotoTileView: View, Equatable {
             .frame(width: 185, height: 61, alignment: .topLeading)
             .background(DesignTokens.cardSurface)
             .contentShape(Rectangle())
-            .onTapGesture(count: 2, perform: onDoubleTap)
-            .onTapGesture(count: 1) {
-                onTap(NSEvent.modifierFlags.contains(.shift))
-            }
+            .instantClick(
+                onSingleClick: {
+                    onTap(NSEvent.modifierFlags.contains(.shift))
+                },
+                onDoubleClick: onDoubleTap
+            )
         }
         .frame(width: 185, height: 216)
         .clipShape(RoundedRectangle(cornerRadius: DesignTokens.cardRadius))
