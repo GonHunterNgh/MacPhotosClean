@@ -618,6 +618,135 @@ public struct ScanResult: Sendable {
     }
 }
 
+public enum PeopleMatchMode: String, CaseIterable, Identifiable, Sendable {
+    case allSelected
+    case anySelected
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .allSelected:
+            return "Chụp chung tất cả"
+        case .anySelected:
+            return "Bất kỳ người nào"
+        }
+    }
+}
+
+public struct StoryAutoPickOptions: Hashable, Sendable {
+    public var targetCount: Int
+    public var selectedPersonIDs: Set<String>
+    public var peopleMatchMode: PeopleMatchMode
+    public var selectedCategories: Set<PhotoCategory>
+    public var dateRange: ClosedRange<Date>?
+    public var excludeClosedEyes: Bool
+    public var excludeJunkIDs: Set<String>
+
+    public init(
+        targetCount: Int = 30,
+        selectedPersonIDs: Set<String> = [],
+        peopleMatchMode: PeopleMatchMode = .allSelected,
+        selectedCategories: Set<PhotoCategory> = [],
+        dateRange: ClosedRange<Date>? = nil,
+        excludeClosedEyes: Bool = true,
+        excludeJunkIDs: Set<String> = []
+    ) {
+        self.targetCount = targetCount
+        self.selectedPersonIDs = selectedPersonIDs
+        self.peopleMatchMode = peopleMatchMode
+        self.selectedCategories = selectedCategories
+        self.dateRange = dateRange
+        self.excludeClosedEyes = excludeClosedEyes
+        self.excludeJunkIDs = excludeJunkIDs
+    }
+}
+
+public struct VideoExportOptions: Hashable, Sendable {
+    public var outputURL: URL
+    public var secondsPerPhoto: Double
+    public var transitionDuration: Double
+    public var width: Int
+    public var height: Int
+    public var fps: Int32
+    public var enableKenBurns: Bool
+    public var showDateOverlay: Bool
+    public var titleText: String?
+    public var subtitleText: String?
+    public var backgroundAudioURL: URL?
+
+    public init(
+        outputURL: URL,
+        secondsPerPhoto: Double = 3.0,
+        transitionDuration: Double = 0.6,
+        width: Int = 1920,
+        height: Int = 1080,
+        fps: Int32 = 30,
+        enableKenBurns: Bool = true,
+        showDateOverlay: Bool = true,
+        titleText: String? = nil,
+        subtitleText: String? = nil,
+        backgroundAudioURL: URL? = nil
+    ) {
+        self.outputURL = outputURL
+        self.secondsPerPhoto = secondsPerPhoto
+        self.transitionDuration = transitionDuration
+        self.width = width
+        self.height = height
+        self.fps = fps
+        self.enableKenBurns = enableKenBurns
+        self.showDateOverlay = showDateOverlay
+        self.titleText = titleText
+        self.subtitleText = subtitleText
+        self.backgroundAudioURL = backgroundAudioURL
+    }
+}
+
+public struct VideoExportProgress: Sendable {
+    public let completedFrames: Int
+    public let totalFrames: Int
+    public let phase: String
+
+    public var fraction: Double {
+        guard totalFrames > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(completedFrames) / Double(totalFrames)))
+    }
+
+    public init(completedFrames: Int, totalFrames: Int, phase: String) {
+        self.completedFrames = completedFrames
+        self.totalFrames = totalFrames
+        self.phase = phase
+    }
+}
+
+public struct VideoExportResult: Sendable {
+    public let outputURL: URL
+    public let photoCount: Int
+    public let durationSeconds: Double
+    public let fileSizeBytes: Int64
+
+    public init(
+        outputURL: URL,
+        photoCount: Int,
+        durationSeconds: Double,
+        fileSizeBytes: Int64
+    ) {
+        self.outputURL = outputURL
+        self.photoCount = photoCount
+        self.durationSeconds = durationSeconds
+        self.fileSizeBytes = fileSizeBytes
+    }
+}
+
+public protocol JourneyVideoExporting: Sendable {
+    func exportVideo(
+        photos: [PhotoItem],
+        options: VideoExportOptions,
+        imageLoader: @escaping @Sendable (String, CGSize) async -> CGImage?,
+        progress: @escaping @Sendable (VideoExportProgress) -> Void
+    ) async throws -> VideoExportResult
+}
+
 public protocol PhotoLibraryProviding: Sendable {
     func authorizationStatus() -> PhotoAuthStatus
     func requestAuthorization() async -> PhotoAuthStatus
@@ -629,11 +758,14 @@ public protocol PhotoLibraryProviding: Sendable {
     func loadThumbnail(assetID: String, targetSize: CGSize) async -> NSImage?
     func loadFullImage(assetID: String, maxDimension: CGFloat) async -> NSImage?
     func loadCGImage(assetID: String, targetSize: CGSize) async -> CGImage?
+    func startCachingThumbnails(assetIDs: [String], targetSize: CGSize)
+    func stopCachingThumbnails(assetIDs: [String], targetSize: CGSize)
     func deleteAssets(ids: [String]) async throws
     func addAssetsToAlbum(ids: [String], albumTitle: String) async throws
     func removeAssetsFromAlbum(ids: [String], albumTitle: String) async throws
     func fetchAssetIDs(inAlbumTitle: String) async -> Set<String>
     func exportAssets(ids: [String], to directory: URL) async throws -> [URL]
+    func exportNumberedPhotos(photos: [PhotoItem], to directory: URL) async throws -> [URL]
 }
 
 public protocol VisionAnalyzing: Sendable {

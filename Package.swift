@@ -2,30 +2,33 @@
 import PackageDescription
 
 let package = Package(
-    name: "NuoiEmCleaner",
+    name: "MacPhotosClean",
     defaultLocalization: "vi",
     platforms: [
         .macOS(.v15)
     ],
     products: [
         .library(
-            name: "NuoiEmCore",
-            targets: ["NuoiEmCore"]
+            name: "MacPhotosCore",
+            targets: ["MacPhotosCore"]
         ),
         .executable(
-            name: "NuoiEmCleaner",
-            targets: ["NuoiEmCleaner"]
+            name: "MacPhotosClean",
+            targets: ["MacPhotosClean"]
         )
     ],
     targets: [
         .target(
-            name: "NuoiEmCore",
-            path: "Sources/NuoiEmCore",
+            name: "MacPhotosCore",
+            path: "Sources/MacPhotosCore",
             linkerSettings: [
                 .linkedFramework("Photos"),
                 .linkedFramework("Vision"),
                 .linkedFramework("AppKit"),
                 .linkedFramework("CoreGraphics"),
+                .linkedFramework("CoreImage"),
+                .linkedFramework("CoreMedia"),
+                .linkedFramework("CoreVideo"),
                 .linkedFramework("UniformTypeIdentifiers"),
                 .linkedFramework("ImageIO"),
                 .linkedFramework("AVFoundation"),
@@ -33,14 +36,14 @@ let package = Package(
             ]
         ),
         .executableTarget(
-            name: "NuoiEmCleaner",
-            dependencies: ["NuoiEmCore"],
-            path: "Sources/NuoiEmCleaner"
+            name: "MacPhotosClean",
+            dependencies: ["MacPhotosCore"],
+            path: "Sources/MacPhotosClean"
         ),
         .testTarget(
-            name: "NuoiEmCoreTests",
-            dependencies: ["NuoiEmCore"],
-            path: "Tests/NuoiEmCoreTests"
+            name: "MacPhotosCoreTests",
+            dependencies: ["MacPhotosCore"],
+            path: "Tests/MacPhotosCoreTests"
         )
     ]
 )

@@ -11,7 +11,9 @@ public actor AnalysisCacheStore: AnalysisCaching {
     private var didAttemptOpen = false
 
     public init() {
-        self.databaseURL = Self.defaultDatabaseURL()
+        let newURL = Self.defaultDatabaseURL()
+        Self.migrateLegacyDatabaseIfNeeded(to: newURL)
+        self.databaseURL = newURL
     }
 
     public init(databaseURL: URL) {
@@ -28,8 +30,31 @@ public actor AnalysisCacheStore: AnalysisCaching {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
         return appSupport
+            .appendingPathComponent("MacPhotosClean", isDirectory: true)
+            .appendingPathComponent("analysis-cache.sqlite", isDirectory: false)
+    }
+
+    private static func migrateLegacyDatabaseIfNeeded(to newURL: URL) {
+        let fm = FileManager.default
+        guard !fm.fileExists(atPath: newURL.path) else { return }
+
+        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
+        let legacyURL = appSupport
             .appendingPathComponent("NuoiEmCleaner", isDirectory: true)
             .appendingPathComponent("analysis-cache.sqlite", isDirectory: false)
+
+        guard fm.fileExists(atPath: legacyURL.path) else { return }
+        try? fm.createDirectory(at: newURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? fm.copyItem(at: legacyURL, to: newURL)
+
+        for suffix in ["-wal", "-shm"] {
+            let legacySidecar = URL(fileURLWithPath: legacyURL.path + suffix)
+            let newSidecar = URL(fileURLWithPath: newURL.path + suffix)
+            if fm.fileExists(atPath: legacySidecar.path), !fm.fileExists(atPath: newSidecar.path) {
+                try? fm.copyItem(at: legacySidecar, to: newSidecar)
+            }
+        }
     }
 
     // MARK: - Connection & Schema Migration (v4)

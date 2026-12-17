@@ -1,7 +1,7 @@
 import Foundation
 @preconcurrency import AppKit
 import Observation
-import NuoiEmCore
+import MacPhotosCore
 
 public enum AppTab: String, CaseIterable, Identifiable, Sendable {
     case library
@@ -9,7 +9,7 @@ public enum AppTab: String, CaseIterable, Identifiable, Sendable {
     case similar
     case visualSearch
     case compression
-    case curated
+    case storyPicker
 
     public var id: String { rawValue }
 
@@ -20,18 +20,18 @@ public enum AppTab: String, CaseIterable, Identifiable, Sendable {
         case .similar: return "Ảnh tương tự"
         case .visualSearch: return "Tìm ảnh tương tự"
         case .compression: return "Nén & Tiết kiệm"
-        case .curated: return "Album QuaTangEm"
+        case .storyPicker: return "Chọn ảnh & Video"
         }
     }
 
     public var systemImage: String {
         switch self {
-        case .library: return "photo.on.rectangle.angled"
+        case .library: return "photo.on.rectangle"
         case .junk: return "trash"
         case .similar: return "square.stack.3d.up"
-        case .visualSearch: return "sparkle.magnifyingglass"
+        case .visualSearch: return "magnifyingglass"
         case .compression: return "arrow.down.right.and.arrow.up.left"
-        case .curated: return "heart.fill"
+        case .storyPicker: return "film.stack"
         }
     }
 }
@@ -163,7 +163,7 @@ public enum SimilarViewMode: String, CaseIterable, Identifiable, Sendable {
 public enum SimilarGroupFilter: String, CaseIterable, Identifiable, Sendable {
     case all = "Tất cả"
     case withFaces = "Có khuôn mặt"
-    case withClosedEyes = "Có ảnh nhắm mắt ⚠️"
+    case withClosedEyes = "Có ảnh nhắm mắt"
 
     public var id: String { rawValue }
 }
@@ -171,12 +171,10 @@ public enum SimilarGroupFilter: String, CaseIterable, Identifiable, Sendable {
 public struct ToastMessage: Equatable, Identifiable, Sendable {
     public let id = UUID()
     public let text: String
-    public let systemImage: String
     public let isError: Bool
 
-    public init(text: String, systemImage: String = "checkmark.circle.fill", isError: Bool = false) {
+    public init(text: String, isError: Bool = false) {
         self.text = text
-        self.systemImage = systemImage
         self.isError = isError
     }
 }
@@ -211,6 +209,16 @@ public enum Formatters {
         )
     }
 
+    public static func dateOnly(_ date: Date?) -> String {
+        guard let date else { return "Không rõ ngày" }
+        return date.formatted(
+            .dateTime
+                .day(.twoDigits)
+                .month(.twoDigits)
+                .year()
+        )
+    }
+
     public static func timeOnly(_ date: Date?) -> String {
         guard let date else { return "—" }
         return date.formatted(
@@ -225,26 +233,27 @@ public enum Formatters {
 @MainActor
 @Observable
 public final class AppViewModel {
-    public static let curatedAlbumTitle = "QuaTangEm"
-
     private enum PrefKey {
-        static let scopeKind = "nuoiem.lastScopeKind"
-        static let scopeAlbumID = "nuoiem.lastScopeAlbumID"
-        static let scopeAlbumTitle = "nuoiem.lastScopeAlbumTitle"
-        static let similarityPreset = "nuoiem.lastSimilarityPreset"
-        static let includeCrossDayDuplicates = "nuoiem.includeCrossDayDuplicates"
+        static let scopeKind = "macphotosclean.lastScopeKind"
+        static let scopeAlbumID = "macphotosclean.lastScopeAlbumID"
+        static let scopeAlbumTitle = "macphotosclean.lastScopeAlbumTitle"
+        static let similarityPreset = "macphotosclean.lastSimilarityPreset"
+        static let includeCrossDayDuplicates = "macphotosclean.includeCrossDayDuplicates"
+        static let pickedAlbumName = "macphotosclean.pickedAlbumName"
     }
 
     @ObservationIgnored private let photoLibrary: PhotoLibraryProviding
     @ObservationIgnored private let cacheStore: any AnalysisCaching
     @ObservationIgnored private let analyzer: VisionAnalyzing
     @ObservationIgnored private let compressor: any MediaCompressing
+    @ObservationIgnored private let videoExporter: any JourneyVideoExporting
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let thumbnailCache: NSCache<NSString, NSImage>
     @ObservationIgnored private var inFlightThumbnails: [String: Task<NSImage?, Never>] = [:]
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var visualSearchTask: Task<[VisualSearchMatch], Never>?
     @ObservationIgnored private var compressionTask: Task<Void, Never>?
+    @ObservationIgnored private var videoExportTask: Task<Void, Never>?
     @ObservationIgnored private var toastDismissTask: Task<Void, Never>?
     @ObservationIgnored private var didBootstrapThisSession = false
     @ObservationIgnored private var isAdjustingScopeInternally = false
@@ -321,11 +330,25 @@ public final class AppViewModel {
     public var isLoadingCompressionPreview: Bool = false
     public var lastCompressionResult: CompressionBatchResult?
 
-    // MARK: - Curated Album ("QuaTangEm")
-    public var curatedAssetIDs: Set<String> = []
-    public var curatedPhotos: [PhotoItem] = []
-    public var isLoadingCurated: Bool = false
-    public var isExporting: Bool = false
+    // MARK: - Story Picker & Journey Video Maker Tab
+    public var pickedAlbumName: String = "Best Moments"
+    public var storyPickedIDs: Set<String> = []
+    public var storyPickedPhotos: [PhotoItem] = []
+    public var storySelectedPersonIDs: Set<String> = []
+    public var storyPeopleMatchMode: PeopleMatchMode = .allSelected
+    public var storyTargetCount: Int = 30
+    public var storyExcludeClosedEyes: Bool = true
+    public var storyVideoSecondsPerPhoto: Double = 3.0
+    public var storyVideoEnableKenBurns: Bool = true
+    public var storyVideoShowDate: Bool = true
+    public var storyVideoTitle: String = ""
+    public var storyVideoSubtitle: String = ""
+    public var storyVideoMusicURL: URL?
+    public var isExportingVideo: Bool = false
+    public var videoExportProgress: VideoExportProgress?
+    public var lastExportedVideoResult: VideoExportResult?
+    public var isSyncingStoryAlbum: Bool = false
+    public var isExportingNumberedPhotos: Bool = false
     public var lastExportResult: ExportSummary?
 
     // MARK: - Session Stats & Feedback
@@ -344,17 +367,19 @@ public final class AppViewModel {
         cacheStore: any AnalysisCaching = AnalysisCacheStore(),
         analyzer: VisionAnalyzing? = nil,
         compressor: any MediaCompressing = MediaCompressionService(),
+        videoExporter: any JourneyVideoExporting = JourneyVideoExportService(),
         defaults: UserDefaults = .standard
     ) {
         self.photoLibrary = photoLibrary
         self.cacheStore = cacheStore
         self.analyzer = analyzer ?? VisionAnalyzerService(cache: cacheStore)
         self.compressor = compressor
+        self.videoExporter = videoExporter
         self.defaults = defaults
 
         let cache = NSCache<NSString, NSImage>()
-        cache.countLimit = 450
-        cache.totalCostLimit = 120 * 1024 * 1024
+        cache.countLimit = 650
+        cache.totalCostLimit = 240 * 1024 * 1024
         self.thumbnailCache = cache
 
         self.authStatus = photoLibrary.authorizationStatus()
@@ -370,6 +395,10 @@ public final class AppViewModel {
         }
         if defaults.object(forKey: PrefKey.includeCrossDayDuplicates) != nil {
             includeCrossDayDuplicates = defaults.bool(forKey: PrefKey.includeCrossDayDuplicates)
+        }
+        if let savedAlbumName = defaults.string(forKey: PrefKey.pickedAlbumName),
+           !savedAlbumName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            pickedAlbumName = savedAlbumName
         }
         if let kind = defaults.string(forKey: PrefKey.scopeKind) {
             switch kind {
@@ -396,6 +425,10 @@ public final class AppViewModel {
         guard !isAdjustingScopeInternally else { return }
         defaults.set(similarityPreset.rawValue, forKey: PrefKey.similarityPreset)
         defaults.set(includeCrossDayDuplicates, forKey: PrefKey.includeCrossDayDuplicates)
+        let trimmedAlbum = pickedAlbumName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedAlbum.isEmpty {
+            defaults.set(trimmedAlbum, forKey: PrefKey.pickedAlbumName)
+        }
         switch selectedScope {
         case .last30Days:
             defaults.set("last30Days", forKey: PrefKey.scopeKind)
@@ -412,8 +445,7 @@ public final class AppViewModel {
         }
     }
 
-    /// Triggered when the user changes similarity sensitivity or cross-day duplicate toggle.
-    /// Re-clusters instantly from SQLite cache if a scan has already completed in this session.
+    /// Re-clusters instantly from SQLite cache when user changes similarity sensitivity or cross-day toggle.
     public func handleScanOptionChanged() {
         persistScanPreferences()
         guard didBootstrapThisSession, hasScannedOnce, !isScanning, isAuthorized else { return }
@@ -424,6 +456,11 @@ public final class AppViewModel {
 
     public var isAuthorized: Bool {
         authStatus == .authorized || authStatus == .limited
+    }
+
+    public var effectivePickedAlbumName: String {
+        let trimmed = pickedAlbumName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Best Moments" : trimmed
     }
 
     // MARK: Library Computed
@@ -545,7 +582,6 @@ public final class AppViewModel {
         }
     }
 
-    /// Totals across ALL similar groups based on current user keep/delete selections.
     public var allGroupsSelectionSummary: (keptCount: Int, deleteCount: Int, freedBytes: Int64) {
         var keptIDsSet: Set<String> = []
         var deleteItemsByID: [String: PhotoItem] = [:]
@@ -645,10 +681,17 @@ public final class AppViewModel {
         return (original, estimated, max(0, original - estimated))
     }
 
-    // MARK: Curated Computed
+    // MARK: Story Picker Computed
 
-    public var totalCuratedBytes: Int64 {
-        curatedPhotos.reduce(Int64(0)) { $0 + max(0, $1.estimatedFileSize) }
+    public var totalStoryPickedBytes: Int64 {
+        storyPickedPhotos.reduce(Int64(0)) { $0 + max(0, exactFileSize(for: $1)) }
+    }
+
+    public var estimatedStoryVideoDurationSeconds: Double {
+        let count = Double(storyPickedPhotos.count)
+        guard count > 0 else { return 0 }
+        let titleBonus = storyVideoTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.0 : 2.2
+        return count * storyVideoSecondsPerPhoto + titleBonus
     }
 
     // MARK: - Lifecycle & Permissions
@@ -684,21 +727,17 @@ public final class AppViewModel {
     public func loadInitialLibraryData() async {
         async let fetchedAlbums = photoLibrary.fetchAlbums()
         async let fetchedEmptyAlbums = photoLibrary.fetchEmptyAlbums()
-        async let curatedIDs = photoLibrary.fetchAssetIDs(inAlbumTitle: Self.curatedAlbumTitle)
         async let loadedStats = cacheStore.stats()
 
-        let (loadedAlbums, loadedEmptyAlbums, loadedCuratedIDs, fetchedStats) = await (
+        let (loadedAlbums, loadedEmptyAlbums, fetchedStats) = await (
             fetchedAlbums,
             fetchedEmptyAlbums,
-            curatedIDs,
             loadedStats
         )
         self.albums = loadedAlbums
         self.emptyAlbums = loadedEmptyAlbums
-        self.curatedAssetIDs = loadedCuratedIDs
         self.cacheStats = fetchedStats
 
-        // Reconcile persisted album scope in case the album was renamed or removed
         if case .album(let savedID, _) = selectedScope {
             isAdjustingScopeInternally = true
             if let matchingAlbum = loadedAlbums.first(where: { $0.id == savedID }) {
@@ -710,7 +749,17 @@ public final class AppViewModel {
             persistScanPreferences()
         }
 
-        await refreshCuratedPhotosOnly(using: loadedAlbums)
+        // Load existing picked album contents if present on startup
+        if storyPickedIDs.isEmpty,
+           let existingPickedAlbum = loadedAlbums.first(where: { $0.title == effectivePickedAlbumName }) {
+            let items = await photoLibrary.fetchAssets(
+                scope: .album(id: existingPickedAlbum.id, title: existingPickedAlbum.title)
+            )
+            let photoOnly = items.filter { !$0.isVideo }
+            if !photoOnly.isEmpty {
+                setStoryPickedPhotos(photoOnly)
+            }
+        }
 
         let shouldAutoRestore = !didBootstrapThisSession && fetchedStats.entryCount > 0 && !hasScannedOnce && !isScanning
         didBootstrapThisSession = true
@@ -727,7 +776,7 @@ public final class AppViewModel {
         guard !isScanning, !isPerformingAction else { return }
         await cacheStore.clearAll()
         await refreshCacheStats()
-        showToast("Đã xóa bộ nhớ đệm phân tích ảnh.", systemImage: "internaldrive")
+        showToast("Đã xóa bộ nhớ đệm phân tích ảnh.")
     }
 
     public func deleteAllEmptyAlbums() async {
@@ -740,13 +789,23 @@ public final class AppViewModel {
             let deletedCount = try await photoLibrary.deleteEmptyAlbums(ids: ids)
             emptyAlbums = await photoLibrary.fetchEmptyAlbums()
             albums = await photoLibrary.fetchAlbums()
-            showToast("Đã dọn sạch \(deletedCount) album rỗng trong Apple Photos.", systemImage: "folder.badge.minus")
+            showToast("Đã dọn sạch \(deletedCount) album rỗng trong Apple Photos.")
         } catch {
             handleError(error, context: "Không thể xóa album rỗng")
         }
     }
 
-    // MARK: - Thumbnail & Full Image Loading
+    // MARK: - Thumbnail & Prefetching
+
+    public func prefetchThumbnails(assetIDs: [String], targetSize: CGSize = DesignTokens.thumbnailTargetSize) {
+        guard !assetIDs.isEmpty else { return }
+        photoLibrary.startCachingThumbnails(assetIDs: assetIDs, targetSize: targetSize)
+    }
+
+    public func stopPrefetchingThumbnails(assetIDs: [String], targetSize: CGSize = DesignTokens.thumbnailTargetSize) {
+        guard !assetIDs.isEmpty else { return }
+        photoLibrary.stopCachingThumbnails(assetIDs: assetIDs, targetSize: targetSize)
+    }
 
     private func cacheKey(assetID: String, targetSize: CGSize) -> String {
         let w = Int(targetSize.width.rounded())
@@ -754,12 +813,12 @@ public final class AppViewModel {
         return "\(assetID)_\(w)x\(h)"
     }
 
-    public func cachedThumbnail(for assetID: String, targetSize: CGSize = CGSize(width: 240, height: 240)) -> NSImage? {
+    public func cachedThumbnail(for assetID: String, targetSize: CGSize = DesignTokens.thumbnailTargetSize) -> NSImage? {
         let key = cacheKey(assetID: assetID, targetSize: targetSize) as NSString
         return thumbnailCache.object(forKey: key)
     }
 
-    public func thumbnail(for assetID: String, targetSize: CGSize = CGSize(width: 240, height: 240)) async -> NSImage? {
+    public func thumbnail(for assetID: String, targetSize: CGSize = DesignTokens.thumbnailTargetSize) async -> NSImage? {
         let keyString = cacheKey(assetID: assetID, targetSize: targetSize)
         if let cached = thumbnailCache.object(forKey: keyString as NSString) {
             return cached
@@ -784,7 +843,6 @@ public final class AppViewModel {
         return image
     }
 
-    /// Loads and caches a cropped circular-ready face thumbnail for `PersonCluster` avatars.
     public func faceThumbnail(
         for assetID: String,
         faceBox: CGRect,
@@ -808,7 +866,6 @@ public final class AppViewModel {
 
         let imgW = CGFloat(cgImage.width)
         let imgH = CGFloat(cgImage.height)
-        // Vision boundingBox uses bottom-left origin; expand slightly (30%) for natural avatar framing
         let padX = faceBox.width * 0.30
         let padY = faceBox.height * 0.30
         let normX = max(0, faceBox.origin.x - padX)
@@ -885,7 +942,7 @@ public final class AppViewModel {
                     self.currentGroupIndex = 0
                     self.totalGroupsAtScanStart = 0
                     self.resolvedGroupsCount = 0
-                    self.showToast("Không tìm thấy ảnh nào trong phạm vi đã chọn.", systemImage: "info.circle.fill")
+                    self.showToast("Không tìm thấy ảnh nào trong phạm vi đã chọn.")
                 }
                 return
             }
@@ -924,7 +981,6 @@ public final class AppViewModel {
                 self.applyScanResult(result, fallbackAssets: assets)
             }
             await self.refreshCacheStats()
-            await self.refreshCuratedAlbum()
             if self.selectedTab == .compression {
                 await self.loadCompressionCandidatesIfNeeded()
             }
@@ -936,7 +992,7 @@ public final class AppViewModel {
         scanTask = nil
         if isScanning {
             isScanning = false
-            showToast("Đã dừng quét (đã lưu phần đã phân tích vào cache).", systemImage: "stop.circle.fill")
+            showToast("Đã dừng quét (đã lưu phần đã phân tích vào cache).")
             Task { await refreshCacheStats() }
         }
     }
@@ -955,8 +1011,15 @@ public final class AppViewModel {
         if let personID = selectedPersonID, !personClusters.contains(where: { $0.id == personID }) {
             selectedPersonID = nil
         }
+        storySelectedPersonIDs.formIntersection(Set(personClusters.map(\.id)))
 
-        // Refresh compression candidate pool lazily (exact sizes fetched on demand when opening Compression tab)
+        // Enrich already-picked story photos with fresh Vision scores/breakdowns
+        if !storyPickedIDs.isEmpty {
+            let byID = Dictionary(uniqueKeysWithValues: scannedList.map { ($0.id, $0) })
+            let refreshed = storyPickedPhotos.map { byID[$0.id] ?? $0 }
+            setStoryPickedPhotos(refreshed)
+        }
+
         didLoadExactCompressionSizes = false
         compressionCandidates = scannedList.filter { item in
             item.isVideo || item.estimatedFileSize >= 1_500_000 || (item.pixelWidth * item.pixelHeight >= 4_000_000)
@@ -981,23 +1044,20 @@ public final class AppViewModel {
         }
         keptSelectionByGroup = initialKeepMap
 
+        // Warm first batch of thumbnails for instant perceived scroll speed
+        let warmIDs = Array(scannedList.prefix(80).map(\.id))
+        prefetchThumbnails(assetIDs: warmIDs)
+
         let formattedDuration = result.durationSeconds < 0.1
             ? "<0.1s"
             : String(format: "%.1fs", result.durationSeconds)
 
         if result.reclusteredFromCache {
-            showToast(
-                "Nạp tức thì \(result.cachedHitsCount) ảnh từ cache (\(formattedDuration))",
-                systemImage: "bolt.circle.fill"
-            )
+            showToast("Nạp tức thì \(result.cachedHitsCount) ảnh từ cache (\(formattedDuration)).")
         } else if result.cachedHitsCount > 0 {
-            showToast(
-                "Quét \(result.newlyAnalyzedCount) ảnh mới + nạp \(result.cachedHitsCount) ảnh từ cache (\(formattedDuration))",
-                systemImage: "sparkles"
-            )
+            showToast("Quét \(result.newlyAnalyzedCount) ảnh mới + nạp \(result.cachedHitsCount) ảnh từ cache (\(formattedDuration)).")
         } else {
-            let summary = "Quét xong \(result.totalScanned) ảnh: \(result.junkItems.count) ảnh rác, \(result.similarGroups.count) nhóm tương tự."
-            showToast(summary, systemImage: "sparkles")
+            showToast("Quét xong \(result.totalScanned) ảnh: \(result.junkItems.count) ảnh rác, \(result.similarGroups.count) nhóm tương tự.")
         }
     }
 
@@ -1062,29 +1122,14 @@ public final class AppViewModel {
             removeDeletedAssetIDsLocally(deletedSet)
             deletedCountThisSession += deletedSet.count
             freedBytesThisSession += bytesToFree
-            showToast(
-                "Đã chuyển \(deletedSet.count) ảnh vào Đã xóa gần đây (\(Formatters.fileSize(bytesToFree))).",
-                systemImage: "trash.fill"
-            )
+            showToast("Đã chuyển \(deletedSet.count) ảnh vào Đã xóa gần đây (\(Formatters.fileSize(bytesToFree))).")
         } catch {
             handleError(error, context: "Không thể chuyển ảnh vào Đã xóa gần đây")
         }
     }
 
     public func addSelectedLibraryToCurated() async {
-        let ids = Array(selectedLibraryIDs)
-        guard !ids.isEmpty, !isPerformingAction else { return }
-        isPerformingAction = true
-        defer { isPerformingAction = false }
-
-        do {
-            try await photoLibrary.addAssetsToAlbum(ids: ids, albumTitle: Self.curatedAlbumTitle)
-            for id in ids { curatedAssetIDs.insert(id) }
-            showToast("Đã thêm \(ids.count) ảnh vào album \(Self.curatedAlbumTitle) ❤️", systemImage: "heart.fill")
-            await refreshCuratedAlbum()
-        } catch {
-            handleError(error, context: "Không thể thêm ảnh vào album \(Self.curatedAlbumTitle)")
-        }
+        addPhotosToStoryPick(Array(selectedLibraryIDs))
     }
 
     public func renamePerson(clusterID: String, name: String) async {
@@ -1094,7 +1139,7 @@ public final class AppViewModel {
         if let idx = personClusters.firstIndex(where: { $0.id == clusterID }) {
             personClusters[idx].displayName = trimmed
         }
-        showToast("Đã đặt tên thành \"\(trimmed)\".", systemImage: "person.crop.circle.badge.checkmark")
+        showToast("Đã đặt tên thành \"\(trimmed)\".")
     }
 
     public func sendToCompression(assetIDs: [String]) {
@@ -1147,10 +1192,7 @@ public final class AppViewModel {
             removeDeletedAssetIDsLocally(deletedSet)
             deletedCountThisSession += deletedSet.count
             freedBytesThisSession += bytesToFree
-            showToast(
-                "Đã chuyển \(deletedSet.count) ảnh vào Đã xóa gần đây (\(Formatters.fileSize(bytesToFree))).",
-                systemImage: "trash.fill"
-            )
+            showToast("Đã chuyển \(deletedSet.count) ảnh vào Đã xóa gần đây (\(Formatters.fileSize(bytesToFree))).")
         } catch {
             handleError(error, context: "Không thể chuyển ảnh vào Đã xóa gần đây")
         }
@@ -1181,7 +1223,6 @@ public final class AppViewModel {
         }
     }
 
-    /// Supports `Shift + Click` range toggle within a similar group.
     public func handleSimilarTileClick(photoID: String, in group: SimilarGroup, shiftPressed: Bool) {
         if shiftPressed,
            let anchorID = similarLastClickedByGroup[group.id],
@@ -1222,7 +1263,7 @@ public final class AppViewModel {
             updated[group.id] = Set(group.items.map(\.id))
         }
         keptSelectionByGroup = updated
-        showToast("Đã bỏ đánh dấu xóa tất cả — đang GIỮ toàn bộ ảnh.", systemImage: "checkmark.shield.fill")
+        showToast("Đã bỏ đánh dấu xóa tất cả — đang giữ toàn bộ ảnh.")
     }
 
     public func resetAllGroupsToRecommended() {
@@ -1231,7 +1272,7 @@ public final class AppViewModel {
             updated[group.id] = [group.recommendedKeepID]
         }
         keptSelectionByGroup = updated
-        showToast("Đã khôi phục đề xuất ảnh đẹp nhất cho tất cả nhóm.", systemImage: "sparkles")
+        showToast("Đã khôi phục đề xuất ảnh đẹp nhất cho tất cả nhóm.")
     }
 
     public func toggleKeepByNumber(_ oneBasedIndex: Int) {
@@ -1243,21 +1284,13 @@ public final class AppViewModel {
 
     public func nextGroup() {
         guard !similarGroups.isEmpty else { return }
-        if currentGroupIndex < similarGroups.count - 1 {
-            currentGroupIndex += 1
-        } else {
-            currentGroupIndex = 0
-        }
+        currentGroupIndex = (currentGroupIndex < similarGroups.count - 1) ? (currentGroupIndex + 1) : 0
         highlightedPhotoIndex = 0
     }
 
     public func previousGroup() {
         guard !similarGroups.isEmpty else { return }
-        if currentGroupIndex > 0 {
-            currentGroupIndex -= 1
-        } else {
-            currentGroupIndex = similarGroups.count - 1
-        }
+        currentGroupIndex = (currentGroupIndex > 0) ? (currentGroupIndex - 1) : (similarGroups.count - 1)
         highlightedPhotoIndex = 0
     }
 
@@ -1289,7 +1322,7 @@ public final class AppViewModel {
 
         if idsToDelete.isEmpty {
             markGroupResolved(groupID: group.id)
-            showToast("Đã giữ toàn bộ \(group.items.count) ảnh trong nhóm.", systemImage: "checkmark.circle.fill")
+            showToast("Đã giữ toàn bộ \(group.items.count) ảnh trong nhóm.")
             return
         }
 
@@ -1305,17 +1338,12 @@ public final class AppViewModel {
             removeDeletedAssetIDsLocally(deletedSet)
             deletedCountThisSession += deletedSet.count
             freedBytesThisSession += bytesToFree
-            showToast(
-                "Giữ \(kept.count) · Đã chuyển \(deletedSet.count) ảnh vào Đã xóa gần đây.",
-                systemImage: "checkmark.circle.fill"
-            )
+            showToast("Giữ \(kept.count) · Đã chuyển \(deletedSet.count) ảnh vào Đã xóa gần đây.")
         } catch {
             handleError(error, context: "Không thể chốt nhóm ảnh")
         }
     }
 
-    /// Moves every currently unselected photo across ALL similar groups into Recently Deleted,
-    /// keeping every photo currently marked GIỮ completely untouched.
     public func deleteAllMarkedDuplicatesAcrossGroups() async {
         guard !similarGroups.isEmpty, !isPerformingAction else { return }
 
@@ -1336,7 +1364,7 @@ public final class AppViewModel {
 
         let idsToDelete = Array(unselectedByID.keys)
         guard !idsToDelete.isEmpty else {
-            showToast("Không có ảnh trùng nào được đánh dấu xóa.", systemImage: "info.circle.fill")
+            showToast("Không có ảnh trùng nào được đánh dấu xóa.")
             return
         }
 
@@ -1359,18 +1387,13 @@ public final class AppViewModel {
             removeDeletedAssetIDsLocally(deletedSet)
             deletedCountThisSession += deletedSet.count
             freedBytesThisSession += bytesToFree
-            showToast(
-                "Đã giữ \(allKeptIDs.count) ảnh · Chuyển \(deletedSet.count) ảnh trùng vào Đã xóa gần đây (\(Formatters.fileSize(bytesToFree))).",
-                systemImage: "trash.fill"
-            )
+            showToast("Đã giữ \(allKeptIDs.count) ảnh · Chuyển \(deletedSet.count) ảnh trùng vào Đã xóa gần đây (\(Formatters.fileSize(bytesToFree))).")
         } catch {
             handleError(error, context: "Không thể xóa hàng loạt ảnh trùng")
         }
     }
 
     public func addAllKeptPhotosToCurated() async {
-        guard !similarGroups.isEmpty, !isPerformingAction else { return }
-
         var orderedKeptIDs: [String] = []
         var seen: Set<String> = []
         for group in similarGroups {
@@ -1381,26 +1404,7 @@ public final class AppViewModel {
                 }
             }
         }
-
-        guard !orderedKeptIDs.isEmpty else {
-            showToast("Chưa có ảnh nào đang được chọn GIỮ.", systemImage: "exclamationmark.triangle.fill")
-            return
-        }
-
-        isPerformingAction = true
-        defer { isPerformingAction = false }
-
-        do {
-            try await photoLibrary.addAssetsToAlbum(ids: orderedKeptIDs, albumTitle: Self.curatedAlbumTitle)
-            for id in orderedKeptIDs { curatedAssetIDs.insert(id) }
-            showToast(
-                "Đã thêm \(orderedKeptIDs.count) ảnh giữ vào album \(Self.curatedAlbumTitle) ❤️",
-                systemImage: "heart.fill"
-            )
-            await refreshCuratedAlbum()
-        } catch {
-            handleError(error, context: "Không thể thêm ảnh vào album \(Self.curatedAlbumTitle)")
-        }
+        addPhotosToStoryPick(orderedKeptIDs)
     }
 
     public func quickCleanAllGroups() async {
@@ -1441,10 +1445,7 @@ public final class AppViewModel {
             removeDeletedAssetIDsLocally(deletedSet)
             deletedCountThisSession += deletedSet.count
             freedBytesThisSession += bytesToFree
-            showToast(
-                "Dọn nhanh xong! Giữ \(keptTotal) ảnh đẹp nhất · Xóa \(deletedSet.count) ảnh (\(Formatters.fileSize(bytesToFree))).",
-                systemImage: "bolt.circle.fill"
-            )
+            showToast("Dọn nhanh xong: giữ \(keptTotal) ảnh đẹp nhất · xóa \(deletedSet.count) ảnh (\(Formatters.fileSize(bytesToFree))).")
         } catch {
             handleError(error, context: "Không thể dọn nhanh tất cả nhóm")
         }
@@ -1456,11 +1457,7 @@ public final class AppViewModel {
             resolvedGroupsCount += 1
             keptSelectionByGroup.removeValue(forKey: groupID)
             similarLastClickedByGroup.removeValue(forKey: groupID)
-            if similarGroups.isEmpty {
-                currentGroupIndex = 0
-            } else {
-                currentGroupIndex = min(currentGroupIndex, similarGroups.count - 1)
-            }
+            currentGroupIndex = similarGroups.isEmpty ? 0 : min(currentGroupIndex, similarGroups.count - 1)
             highlightedPhotoIndex = 0
         }
     }
@@ -1483,7 +1480,7 @@ public final class AppViewModel {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         guard let image = NSImage(contentsOf: url) else {
-            showToast("Không đọc được file ảnh đã chọn.", systemImage: "exclamationmark.triangle.fill", isError: true)
+            showToast("Không đọc được file ảnh đã chọn.", isError: true)
             return
         }
         await searchSimilar(toNSImage: image)
@@ -1589,29 +1586,14 @@ public final class AppViewModel {
             removeDeletedAssetIDsLocally(deletedSet)
             deletedCountThisSession += deletedSet.count
             freedBytesThisSession += bytesToFree
-            showToast(
-                "Đã chuyển \(deletedSet.count) ảnh vào Đã xóa gần đây (\(Formatters.fileSize(bytesToFree))).",
-                systemImage: "trash.fill"
-            )
+            showToast("Đã chuyển \(deletedSet.count) ảnh vào Đã xóa gần đây (\(Formatters.fileSize(bytesToFree))).")
         } catch {
             handleError(error, context: "Không thể xóa ảnh đã chọn")
         }
     }
 
     public func addSelectedVisualSearchToCurated() async {
-        let ids = Array(selectedVisualSearchIDs)
-        guard !ids.isEmpty, !isPerformingAction else { return }
-        isPerformingAction = true
-        defer { isPerformingAction = false }
-
-        do {
-            try await photoLibrary.addAssetsToAlbum(ids: ids, albumTitle: Self.curatedAlbumTitle)
-            for id in ids { curatedAssetIDs.insert(id) }
-            showToast("Đã thêm \(ids.count) ảnh vào album \(Self.curatedAlbumTitle) ❤️", systemImage: "heart.fill")
-            await refreshCuratedAlbum()
-        } catch {
-            handleError(error, context: "Không thể thêm ảnh vào album \(Self.curatedAlbumTitle)")
-        }
+        addPhotosToStoryPick(Array(selectedVisualSearchIDs))
     }
 
     // MARK: - Compression Actions
@@ -1744,10 +1726,7 @@ public final class AppViewModel {
                 if result.failedCount > 0 {
                     parts.append("\(result.failedCount) lỗi")
                 }
-                self.showToast(
-                    parts.joined(separator: " · "),
-                    systemImage: result.compressedCount > 0 ? "checkmark.circle.fill" : "info.circle.fill"
-                )
+                self.showToast(parts.joined(separator: " · "))
             }
             await self.refreshCacheStats()
         }
@@ -1759,43 +1738,256 @@ public final class AppViewModel {
         if isCompressing {
             isCompressing = false
             compressionProgress = nil
-            showToast("Đã dừng quá trình nén.", systemImage: "stop.circle.fill")
+            showToast("Đã dừng quá trình nén.")
         }
     }
 
-    // MARK: - Curated Album ("QuaTangEm")
+    // MARK: - Story Picker & Journey Video Maker Actions
+
+    public func toggleStoryPersonSelection(_ clusterID: String) {
+        if storySelectedPersonIDs.contains(clusterID) {
+            storySelectedPersonIDs.remove(clusterID)
+        } else {
+            storySelectedPersonIDs.insert(clusterID)
+        }
+    }
+
+    public func runStoryAutoPick() {
+        guard !allPhotos.isEmpty else {
+            showToast("Hãy quét thư viện trước để tự chọn ảnh đẹp.")
+            return
+        }
+
+        let options = StoryAutoPickOptions(
+            targetCount: storyTargetCount,
+            selectedPersonIDs: storySelectedPersonIDs,
+            peopleMatchMode: storyPeopleMatchMode,
+            selectedCategories: [],
+            dateRange: nil,
+            excludeClosedEyes: storyExcludeClosedEyes,
+            excludeJunkIDs: Set(junkItems.map(\.id))
+        )
+
+        let picked = VisionAnalyzerService.autoPickStoryPhotos(
+            from: allPhotos,
+            personClusters: personClusters,
+            options: options
+        )
+
+        if picked.isEmpty {
+            if !storySelectedPersonIDs.isEmpty && storyPeopleMatchMode == .allSelected {
+                showToast("Không tìm thấy ảnh chụp chung tất cả người đã chọn. Thử chuyển sang chế độ Bất kỳ người nào.")
+            } else {
+                showToast("Không tìm thấy ảnh phù hợp trong phạm vi đã quét.")
+            }
+            return
+        }
+
+        setStoryPickedPhotos(picked)
+        showToast("Đã tự chọn \(picked.count) ảnh đẹp nhất trải đều theo dòng thời gian.")
+    }
+
+    private func setStoryPickedPhotos(_ photos: [PhotoItem]) {
+        var uniqueByID: [String: PhotoItem] = [:]
+        for item in photos where !item.isVideo {
+            uniqueByID[item.id] = item
+        }
+        let sorted = uniqueByID.values.sorted {
+            ($0.creationDate ?? .distantPast) < ($1.creationDate ?? .distantPast)
+        }
+        storyPickedPhotos = sorted
+        storyPickedIDs = Set(sorted.map(\.id))
+    }
+
+    private func resolvePhotoItem(byID id: String) -> PhotoItem? {
+        if let found = allPhotos.first(where: { $0.id == id }) { return found }
+        for group in similarGroups {
+            if let found = group.items.first(where: { $0.id == id }) { return found }
+        }
+        if let found = junkItems.first(where: { $0.id == id })?.photo { return found }
+        if let found = visualSearchMatches.first(where: { $0.id == id })?.photo { return found }
+        return nil
+    }
+
+    public func toggleStoryPick(photoID: String) {
+        if storyPickedIDs.contains(photoID) {
+            removeFromStoryPick(photoID: photoID)
+            showToast("Đã bỏ ảnh khỏi danh sách Chọn ảnh & Video.")
+        } else {
+            addPhotosToStoryPick([photoID])
+        }
+    }
+
+    public func addPhotosToStoryPick(_ ids: [String]) {
+        let itemsToAdd = ids.compactMap { resolvePhotoItem(byID: $0) }.filter { !$0.isVideo }
+        guard !itemsToAdd.isEmpty else {
+            showToast("Chỉ hỗ trợ thêm ảnh vào danh sách Chọn ảnh & Video.")
+            return
+        }
+        let existingCount = storyPickedIDs.count
+        var combined = storyPickedPhotos
+        combined.append(contentsOf: itemsToAdd)
+        setStoryPickedPhotos(combined)
+        let addedCount = max(0, storyPickedIDs.count - existingCount)
+        if addedCount > 0 {
+            showToast("Đã thêm \(addedCount) ảnh vào danh sách Chọn ảnh & Video.")
+        } else {
+            showToast("Các ảnh này đã có trong danh sách Chọn ảnh & Video.")
+        }
+    }
+
+    public func removeFromStoryPick(photoID: String) {
+        storyPickedIDs.remove(photoID)
+        storyPickedPhotos.removeAll { $0.id == photoID }
+    }
+
+    public func clearStoryPick() {
+        storyPickedIDs.removeAll()
+        storyPickedPhotos.removeAll()
+        showToast("Đã xóa danh sách ảnh đã chọn.")
+    }
+
+    public func syncStoryPickToPhotosAlbum() async {
+        let ids = storyPickedPhotos.map(\.id)
+        guard !ids.isEmpty, !isSyncingStoryAlbum, !isPerformingAction else { return }
+
+        let targetAlbum = effectivePickedAlbumName
+        persistScanPreferences()
+
+        isSyncingStoryAlbum = true
+        defer { isSyncingStoryAlbum = false }
+
+        do {
+            try await photoLibrary.addAssetsToAlbum(ids: ids, albumTitle: targetAlbum)
+            albums = await photoLibrary.fetchAlbums()
+            showToast("Đã lưu \(ids.count) ảnh vào album \"\(targetAlbum)\" trong Apple Photos.")
+        } catch {
+            handleError(error, context: "Không thể lưu vào album \"\(targetAlbum)\"")
+        }
+    }
+
+    public func defaultExportDirectoryURL() -> URL {
+        let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser
+        return desktop.appendingPathComponent("MacPhotosClean-Exports", isDirectory: true)
+    }
+
+    public func exportNumberedStoryPhotos(to directory: URL) async {
+        let photos = storyPickedPhotos
+        guard !photos.isEmpty, !isExportingNumberedPhotos else { return }
+
+        isExportingNumberedPhotos = true
+        defer { isExportingNumberedPhotos = false }
+
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let exportedURLs = try await photoLibrary.exportNumberedPhotos(photos: photos, to: directory)
+            lastExportResult = ExportSummary(exportedCount: exportedURLs.count, directoryURL: directory)
+            NSWorkspace.shared.open(directory)
+            showToast("Đã xuất \(exportedURLs.count) ảnh đánh số vào thư mục \(directory.lastPathComponent).")
+        } catch {
+            handleError(error, context: "Không thể xuất thư mục ảnh")
+        }
+    }
+
+    public func startJourneyVideoExport(to outputURL: URL) {
+        let photos = storyPickedPhotos
+        guard !photos.isEmpty, !isExportingVideo else { return }
+
+        cancelJourneyVideoExport()
+        isExportingVideo = true
+        videoExportProgress = VideoExportProgress(
+            completedFrames: 0,
+            totalFrames: max(1, photos.count),
+            phase: "Đang chuẩn bị tạo video 1080p..."
+        )
+
+        let titleTrimmed = storyVideoTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let subtitleTrimmed = storyVideoSubtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let options = VideoExportOptions(
+            outputURL: outputURL,
+            secondsPerPhoto: storyVideoSecondsPerPhoto,
+            transitionDuration: min(0.6, storyVideoSecondsPerPhoto * 0.35),
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            enableKenBurns: storyVideoEnableKenBurns,
+            showDateOverlay: storyVideoShowDate,
+            titleText: titleTrimmed.isEmpty ? nil : titleTrimmed,
+            subtitleText: subtitleTrimmed.isEmpty ? nil : subtitleTrimmed,
+            backgroundAudioURL: storyVideoMusicURL
+        )
+
+        let exporter = videoExporter
+        let library = photoLibrary
+
+        videoExportTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await exporter.exportVideo(
+                    photos: photos,
+                    options: options,
+                    imageLoader: { assetID, size in
+                        await library.loadCGImage(assetID: assetID, targetSize: size)
+                    },
+                    progress: { [weak self] progress in
+                        Task { @MainActor [weak self] in
+                            guard let self, self.isExportingVideo else { return }
+                            self.videoExportProgress = progress
+                        }
+                    }
+                )
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    self.isExportingVideo = false
+                    self.videoExportProgress = nil
+                    self.lastExportedVideoResult = result
+                    NSWorkspace.shared.activateFileViewerSelecting([result.outputURL])
+                    self.showToast(
+                        "Đã tạo video 1080p (\(result.photoCount) ảnh · \(Formatters.fileSize(result.fileSizeBytes)))."
+                    )
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    self.isExportingVideo = false
+                    self.videoExportProgress = nil
+                    self.showToast("Đã dừng xuất video.")
+                }
+            } catch {
+                await MainActor.run {
+                    self.isExportingVideo = false
+                    self.videoExportProgress = nil
+                    self.handleError(error, context: "Không thể xuất video hành trình")
+                }
+            }
+        }
+    }
+
+    public func cancelJourneyVideoExport() {
+        videoExportTask?.cancel()
+        videoExportTask = nil
+        if isExportingVideo {
+            isExportingVideo = false
+            videoExportProgress = nil
+            showToast("Đã dừng xuất video.")
+        }
+    }
+
+    // MARK: - Story Pick Convenience Aliases (used across tabs)
 
     public func isInCurated(_ photoID: String) -> Bool {
-        curatedAssetIDs.contains(photoID)
+        storyPickedIDs.contains(photoID)
     }
 
     public func areAllKeptInCurated(for group: SimilarGroup) -> Bool {
         let kept = keptIDs(for: group)
         guard !kept.isEmpty else { return false }
-        return kept.isSubset(of: curatedAssetIDs)
+        return kept.isSubset(of: storyPickedIDs)
     }
 
     public func toggleCurated(photoID: String) async {
-        guard !isPerformingAction else { return }
-        isPerformingAction = true
-        defer { isPerformingAction = false }
-
-        let removing = curatedAssetIDs.contains(photoID)
-        do {
-            if removing {
-                try await photoLibrary.removeAssetsFromAlbum(ids: [photoID], albumTitle: Self.curatedAlbumTitle)
-                curatedAssetIDs.remove(photoID)
-                curatedPhotos.removeAll { $0.id == photoID }
-                showToast("Đã bỏ ảnh khỏi album \(Self.curatedAlbumTitle).", systemImage: "heart.slash")
-            } else {
-                try await photoLibrary.addAssetsToAlbum(ids: [photoID], albumTitle: Self.curatedAlbumTitle)
-                curatedAssetIDs.insert(photoID)
-                showToast("Đã thêm vào album \(Self.curatedAlbumTitle) ❤️", systemImage: "heart.fill")
-                await refreshCuratedAlbum()
-            }
-        } catch {
-            handleError(error, context: "Không thể cập nhật album \(Self.curatedAlbumTitle)")
-        }
+        toggleStoryPick(photoID: photoID)
     }
 
     public func toggleCuratedForCurrentGroupKept() async {
@@ -1804,86 +1996,17 @@ public final class AppViewModel {
     }
 
     public func toggleCuratedForKept(in group: SimilarGroup) async {
-        guard !isPerformingAction else { return }
         let kept = Array(keptIDs(for: group))
         guard !kept.isEmpty else {
-            showToast("Chưa có ảnh nào được chọn GIỮ trong nhóm này.", systemImage: "exclamationmark.triangle.fill")
+            showToast("Chưa có ảnh nào được chọn giữ trong nhóm này.")
             return
         }
-
-        isPerformingAction = true
-        defer { isPerformingAction = false }
-
-        let allAlreadyIn = Set(kept).isSubset(of: curatedAssetIDs)
-        do {
-            if allAlreadyIn {
-                try await photoLibrary.removeAssetsFromAlbum(ids: kept, albumTitle: Self.curatedAlbumTitle)
-                for id in kept { curatedAssetIDs.remove(id) }
-                curatedPhotos.removeAll { kept.contains($0.id) }
-                showToast("Đã bỏ \(kept.count) ảnh khỏi album \(Self.curatedAlbumTitle).", systemImage: "heart.slash")
-            } else {
-                try await photoLibrary.addAssetsToAlbum(ids: kept, albumTitle: Self.curatedAlbumTitle)
-                for id in kept { curatedAssetIDs.insert(id) }
-                showToast("Đã thêm \(kept.count) ảnh giữ vào album \(Self.curatedAlbumTitle) ❤️", systemImage: "heart.fill")
-                await refreshCuratedAlbum()
-            }
-        } catch {
-            handleError(error, context: "Không thể cập nhật album \(Self.curatedAlbumTitle)")
-        }
-    }
-
-    public func refreshCuratedAlbum() async {
-        isLoadingCurated = true
-        defer { isLoadingCurated = false }
-
-        async let fetchedAlbums = photoLibrary.fetchAlbums()
-        async let fetchedIDs = photoLibrary.fetchAssetIDs(inAlbumTitle: Self.curatedAlbumTitle)
-        let (loadedAlbums, loadedIDs) = await (fetchedAlbums, fetchedIDs)
-        albums = loadedAlbums
-        curatedAssetIDs = loadedIDs
-        await refreshCuratedPhotosOnly(using: loadedAlbums)
-    }
-
-    private func refreshCuratedPhotosOnly(using albumList: [AlbumInfo]) async {
-        if let curatedAlbum = albumList.first(where: { $0.title == Self.curatedAlbumTitle }) {
-            let items = await photoLibrary.fetchAssets(
-                scope: .album(id: curatedAlbum.id, title: curatedAlbum.title)
-            )
-            curatedPhotos = items
-            curatedAssetIDs = Set(items.map(\.id))
+        let allAlreadyIn = Set(kept).isSubset(of: storyPickedIDs)
+        if allAlreadyIn {
+            for id in kept { removeFromStoryPick(photoID: id) }
+            showToast("Đã bỏ \(kept.count) ảnh khỏi danh sách Chọn ảnh & Video.")
         } else {
-            curatedPhotos = []
-        }
-    }
-
-    public func defaultExportDirectoryURL() -> URL {
-        let workspaceDefault = URL(fileURLWithPath: "/Users/nguyenthoai/Dự án/NuoiEm/Exports/QuaTangEm", isDirectory: true)
-        if FileManager.default.fileExists(atPath: "/Users/nguyenthoai/Dự án/NuoiEm") {
-            return workspaceDefault
-        }
-        let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser
-        return desktop.appendingPathComponent("Exports/QuaTangEm", isDirectory: true)
-    }
-
-    public func exportCuratedPhotos(to directoryURL: URL) async {
-        let ids = curatedPhotos.isEmpty ? Array(curatedAssetIDs) : curatedPhotos.map(\.id)
-        guard !ids.isEmpty, !isExporting else { return }
-
-        isExporting = true
-        defer { isExporting = false }
-
-        do {
-            try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
-            let exportedURLs = try await photoLibrary.exportAssets(ids: ids, to: directoryURL)
-            lastExportResult = ExportSummary(exportedCount: exportedURLs.count, directoryURL: directoryURL)
-            NSWorkspace.shared.open(directoryURL)
-            showToast(
-                "Đã xuất \(exportedURLs.count) ảnh ra thư mục \(directoryURL.lastPathComponent)!",
-                systemImage: "folder.fill.badge.plus"
-            )
-        } catch {
-            handleError(error, context: "Không thể xuất ảnh từ album \(Self.curatedAlbumTitle)")
+            addPhotosToStoryPick(kept)
         }
     }
 
@@ -1923,8 +2046,8 @@ public final class AppViewModel {
             focusedJunkID = filteredJunkItems.first?.id
         }
 
-        curatedAssetIDs.subtract(deletedSet)
-        curatedPhotos.removeAll { deletedSet.contains($0.id) }
+        storyPickedIDs.subtract(deletedSet)
+        storyPickedPhotos.removeAll { deletedSet.contains($0.id) }
 
         var updatedGroups: [SimilarGroup] = []
         for var group in similarGroups {
@@ -1947,17 +2070,13 @@ public final class AppViewModel {
             updatedGroups.append(group)
         }
         similarGroups = updatedGroups
-        if similarGroups.isEmpty {
-            currentGroupIndex = 0
-        } else {
-            currentGroupIndex = min(currentGroupIndex, similarGroups.count - 1)
-        }
+        currentGroupIndex = similarGroups.isEmpty ? 0 : min(currentGroupIndex, similarGroups.count - 1)
         highlightedPhotoIndex = 0
     }
 
-    public func showToast(_ text: String, systemImage: String = "checkmark.circle.fill", isError: Bool = false) {
+    public func showToast(_ text: String, isError: Bool = false) {
         toastDismissTask?.cancel()
-        toastMessage = ToastMessage(text: text, systemImage: systemImage, isError: isError)
+        toastMessage = ToastMessage(text: text, isError: isError)
         toastDismissTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(3.5))
             guard !Task.isCancelled else { return }
@@ -1970,11 +2089,11 @@ public final class AppViewModel {
     private func handleError(_ error: Error, context: String) {
         let nsError = error as NSError
         if nsError.domain == "PHPhotosErrorDomain" && nsError.code == 3072 {
-            showToast("Đã hủy thao tác trong Apple Photos.", systemImage: "xmark.circle.fill")
+            showToast("Đã hủy thao tác trong Apple Photos.")
             return
         }
         let message = "\(context): \(error.localizedDescription)"
         errorAlertMessage = message
-        showToast(message, systemImage: "exclamationmark.triangle.fill", isError: true)
+        showToast(message, isError: true)
     }
 }

@@ -1,6 +1,6 @@
 import SwiftUI
 @preconcurrency import AppKit
-import NuoiEmCore
+import MacPhotosCore
 
 public struct ContentView: View {
     @Bindable public var viewModel: AppViewModel
@@ -55,49 +55,38 @@ public struct ContentView: View {
     // MARK: - Permission Gate
 
     private var permissionGateView: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: 18) {
             Spacer()
 
-            ZStack {
-                Circle()
-                    .fill(Color.accentColor.opacity(0.14))
-                    .frame(width: 96, height: 96)
-                Image(systemName: "photo.on.rectangle.angled")
-                    .font(.system(size: 42))
-                    .foregroundStyle(Color.accentColor)
-            }
-
             VStack(spacing: 8) {
-                Text("NuoiEm Cleaner cần quyền truy cập Apple Photos")
-                    .font(.title2.bold())
+                Text("MacPhotosClean cần quyền truy cập Apple Photos")
+                    .font(.title2.weight(.semibold))
 
                 Text(permissionExplanation)
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: 520)
+                    .frame(maxWidth: 500)
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                Label("100% xử lý offline trên máy bằng Apple Vision — không tải ảnh lên mạng.", systemImage: "lock.shield.fill")
-                Label("Mọi thao tác xóa đều chuyển vào \"Đã xóa gần đây\" (30 ngày), có thể hoàn tác.", systemImage: "arrow.uturn.backward.circle.fill")
-                Label("Duyệt thư viện theo Chủ đề & Người, tìm ảnh tương tự < 0.1s và nén tiết kiệm dung lượng.", systemImage: "sparkles")
+                Text("• 100% xử lý offline trên máy bằng Apple Vision — không tải ảnh lên mạng.")
+                Text("• Mọi thao tác xóa đều chuyển vào \"Đã xóa gần đây\" (30 ngày), có thể hoàn tác.")
+                Text("• Duyệt thư viện theo Chủ đề & Người, tìm ảnh tương tự, nén tiết kiệm dung lượng và tạo video hành trình 1080p.")
             }
             .font(.callout)
             .foregroundStyle(.secondary)
             .padding(16)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+            .background(DesignTokens.panelBackground, in: RoundedRectangle(cornerRadius: DesignTokens.cardRadius))
             .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
+                RoundedRectangle(cornerRadius: DesignTokens.cardRadius)
+                    .stroke(DesignTokens.hairline, lineWidth: 1)
             )
 
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 if viewModel.authStatus == .denied || viewModel.authStatus == .restricted {
-                    Button {
+                    Button("Mở Cài đặt Hệ thống") {
                         viewModel.openSystemSettingsPhotos()
-                    } label: {
-                        Label("Mở Cài đặt Hệ thống", systemImage: "gearshape.fill")
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
@@ -108,11 +97,8 @@ public struct ContentView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.large)
                 } else {
-                    Button {
+                    Button("Cấp quyền truy cập Ảnh") {
                         Task { await viewModel.requestPermission() }
-                    } label: {
-                        Label("Cấp quyền truy cập Ảnh", systemImage: "checkmark.shield.fill")
-                            .font(.callout.weight(.semibold))
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
@@ -124,16 +110,17 @@ public struct ContentView: View {
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DesignTokens.canvasBackground)
     }
 
     private var permissionExplanation: String {
         switch viewModel.authStatus {
         case .denied:
-            return "Quyền truy cập Thư viện Ảnh hiện đang bị tắt. Hãy mở Cài đặt Hệ thống → Quyền riêng tư & Bảo mật → Ảnh và bật cho NuoiEm Cleaner."
+            return "Quyền truy cập Thư viện Ảnh hiện đang bị tắt. Hãy mở Cài đặt Hệ thống → Quyền riêng tư & Bảo mật → Ảnh và bật cho MacPhotosClean."
         case .restricted:
             return "Quyền truy cập Thư viện Ảnh đang bị giới hạn bởi cài đặt hệ thống (Screen Time / MDM)."
         default:
-            return "Ứng dụng cần quyền đọc và sắp xếp Thư viện Ảnh để quét ảnh rác, nhóm ảnh chụp tương tự, phân loại chủ đề/người và lưu ảnh đẹp vào album \"QuaTangEm\"."
+            return "Ứng dụng cần quyền đọc và sắp xếp Thư viện Ảnh để dọn ảnh rác, gom ảnh tương tự, phân loại chủ đề/người và tạo video kỷ niệm."
         }
     }
 
@@ -142,7 +129,7 @@ public struct ContentView: View {
     private var mainWorkspaceView: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             sidebarView
-                .navigationSplitViewColumnWidth(min: 215, ideal: 232, max: 265)
+                .navigationSplitViewColumnWidth(min: 210, ideal: 226, max: 256)
         } detail: {
             ZStack(alignment: .bottom) {
                 VStack(spacing: 0) {
@@ -153,7 +140,6 @@ public struct ContentView: View {
                     }
                     Divider()
 
-                    // Active Tab Content
                     Group {
                         switch viewModel.selectedTab {
                         case .library:
@@ -166,8 +152,8 @@ public struct ContentView: View {
                             VisualSearchView(viewModel: viewModel)
                         case .compression:
                             CompressionView(viewModel: viewModel)
-                        case .curated:
-                            CuratedAlbumView(viewModel: viewModel)
+                        case .storyPicker:
+                            StoryPickerView(viewModel: viewModel)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -178,12 +164,11 @@ public struct ContentView: View {
 
                 if let toast = viewModel.toastMessage {
                     toastOverlay(toast)
-                        .padding(.bottom, 40)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .padding(.bottom, 38)
+                        .transition(.opacity)
                 }
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: viewModel.toastMessage?.id)
         .onChange(of: viewModel.similarityPreset) { _, _ in
             viewModel.handleScanOptionChanged()
         }
@@ -195,149 +180,135 @@ public struct ContentView: View {
         }
     }
 
-    // MARK: - Left Sidebar
+    // MARK: - Quiet Left Sidebar
 
     private var sidebarView: some View {
         VStack(spacing: 0) {
-            // Brand Header
-            HStack(spacing: 9) {
-                Image(systemName: "sparkles.rectangle.stack.fill")
-                    .font(.title2)
-                    .foregroundStyle(Color.accentColor)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("NuoiEm Cleaner")
-                        .font(.headline)
-                    Text("Apple Photos Offline AI")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
+            VStack(alignment: .leading, spacing: 2) {
+                Text("MacPhotosClean")
+                    .font(.headline)
+                Text("Apple Photos Offline AI")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
 
             Divider()
 
-            // 6 Navigation Tabs
             ScrollView {
-                VStack(spacing: 4) {
+                VStack(spacing: 2) {
                     ForEach(AppTab.allCases) { tab in
                         sidebarTabButton(tab)
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 10)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 8)
             }
 
             Spacer(minLength: 8)
 
-            // Session Savings Summary
             if viewModel.deletedCountThisSession > 0 || viewModel.freedBytesThisSession > 0 {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Phiên làm việc này", systemImage: "leaf.fill")
-                        .font(.caption2.bold())
-                        .foregroundStyle(.green)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Phiên này")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
                     if viewModel.deletedCountThisSession > 0 {
                         Text("Đã dọn: \(viewModel.deletedCountThisSession) ảnh")
                             .font(.caption)
+                            .tabularDigits()
                     }
                     if viewModel.freedBytesThisSession > 0 {
                         Text("Tiết kiệm: ~\(Formatters.fileSize(viewModel.freedBytesThisSession))")
-                            .font(.caption.bold().monospacedDigit())
-                            .foregroundStyle(.green)
+                            .font(.caption.weight(.medium))
+                            .tabularDigits()
+                            .foregroundStyle(DesignTokens.keep)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(10)
-                .background(Color.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                .background(DesignTokens.panelBackground, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius))
+                .overlay(
+                    RoundedRectangle(cornerRadius: DesignTokens.controlRadius)
+                        .stroke(DesignTokens.hairline, lineWidth: 1)
+                )
                 .padding(.horizontal, 10)
                 .padding(.bottom, 8)
             }
 
             Divider()
 
-            // Cache Status Pill & Clear Button at Bottom of Sidebar
             VStack(alignment: .leading, spacing: 6) {
                 if viewModel.cacheStats.entryCount > 0 {
                     HStack(spacing: 6) {
-                        Text("💾 Cache: \(viewModel.cacheStats.entryCount) ảnh")
-                            .font(.caption.weight(.medium).monospacedDigit())
+                        Text("Cache: \(viewModel.cacheStats.entryCount) ảnh")
+                            .font(.caption)
+                            .tabularDigits()
                             .lineLimit(1)
                         Spacer()
                         Text(Formatters.fileSize(viewModel.cacheStats.databaseSizeBytes))
-                            .font(.caption2.monospacedDigit())
+                            .font(.caption2)
+                            .tabularDigits()
                             .foregroundStyle(.secondary)
                     }
 
-                    Button {
+                    Button("Xóa cache") {
                         showClearCacheConfirm = true
-                    } label: {
-                        Label("Xóa cache", systemImage: "trash")
-                            .font(.caption)
-                            .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .disabled(viewModel.isScanning || viewModel.isPerformingAction || viewModel.isCompressing)
                 } else {
-                    HStack(spacing: 6) {
-                        Image(systemName: "internaldrive")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text("Cache chưa có dữ liệu")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                    Text("Cache: trống")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 if let duration = viewModel.lastScanDuration, viewModel.hasScannedOnce && !viewModel.isScanning {
                     Text(String(format: "Quét gần nhất: %.1fs (%d ảnh)", duration, viewModel.totalScannedCount))
                         .font(.caption2)
+                        .tabularDigits()
                         .foregroundStyle(.tertiary)
                 }
             }
             .padding(12)
         }
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.45))
+        .background(DesignTokens.elevatedBackground)
     }
 
     private func sidebarTabButton(_ tab: AppTab) -> some View {
         let isSelected = viewModel.selectedTab == tab
         let badge = badgeCount(for: tab)
-        let tint = badgeColor(for: tab)
 
         return Button {
             viewModel.selectedTab = tab
         } label: {
-            HStack(spacing: 9) {
+            HStack(spacing: 8) {
                 Image(systemName: tab.systemImage)
-                    .font(.callout)
+                    .font(.system(size: 13, weight: .regular))
                     .frame(width: 18)
-                    .foregroundStyle(isSelected ? .white : (tab == .curated ? .pink : tint))
+                    .foregroundStyle(isSelected ? Color.white : Color.secondary)
 
                 Text(tab.title)
-                    .font(.callout.weight(isSelected ? .semibold : .regular))
+                    .font(.callout.weight(isSelected ? .medium : .regular))
                     .lineLimit(1)
 
                 Spacer()
 
                 if badge > 0 {
                     Text("\(badge)")
-                        .font(.caption2.bold().monospacedDigit())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(
-                            isSelected ? Color.white.opacity(0.24) : tint.opacity(0.15),
-                            in: Capsule()
-                        )
-                        .foregroundStyle(isSelected ? .white : tint)
+                        .font(.caption2.weight(.medium))
+                        .tabularDigits()
+                        .foregroundStyle(isSelected ? Color.white.opacity(0.9) : Color.secondary)
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.vertical, 7)
             .background(
-                isSelected ? Color.accentColor : Color.clear,
-                in: RoundedRectangle(cornerRadius: 8)
+                isSelected ? DesignTokens.accent : Color.clear,
+                in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius)
             )
             .foregroundStyle(isSelected ? .white : .primary)
             .contentShape(Rectangle())
@@ -352,18 +323,7 @@ public struct ContentView: View {
         case .similar: return viewModel.similarGroups.count
         case .visualSearch: return viewModel.visualSearchMatches.count
         case .compression: return viewModel.compressionCandidates.count
-        case .curated: return viewModel.curatedAssetIDs.count
-        }
-    }
-
-    private func badgeColor(for tab: AppTab) -> Color {
-        switch tab {
-        case .library: return .accentColor
-        case .junk: return .orange
-        case .similar: return .blue
-        case .visualSearch: return .purple
-        case .compression: return .teal
-        case .curated: return .pink
+        case .storyPicker: return viewModel.storyPickedPhotos.count
         }
     }
 
@@ -371,9 +331,8 @@ public struct ContentView: View {
 
     private var compactTopBar: some View {
         HStack(spacing: 10) {
-            // Scope Picker (only non-empty albums)
             HStack(spacing: 5) {
-                Text("Phạm vi:")
+                Text("Phạm vi")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Picker("Phạm vi quét", selection: $viewModel.selectedScope) {
@@ -395,9 +354,8 @@ public struct ContentView: View {
                 .disabled(viewModel.isScanning)
             }
 
-            // Similarity Sensitivity Segmented Control
             HStack(spacing: 5) {
-                Text("Độ giống:")
+                Text("Độ giống")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Picker("Độ nhạy ảnh tương tự", selection: $viewModel.similarityPreset) {
@@ -407,44 +365,36 @@ public struct ContentView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 195)
+                .frame(width: 185)
                 .disabled(viewModel.isScanning)
                 .help("Chặt (0.45): rất giống · Vừa (0.65): khuyên dùng · Rộng (0.85): cùng bối cảnh")
             }
 
-            // Cross-Day Duplicate Toggle
             Toggle("Gom trùng khác ngày", isOn: $viewModel.includeCrossDayDuplicates)
                 .toggleStyle(.checkbox)
                 .font(.caption)
                 .disabled(viewModel.isScanning)
-                .help("Bật để tìm cả ảnh trùng lặp lưu lại từ Zalo, Messenger hoặc tải về ở những ngày khác nhau (chỉ gom ảnh gần như giống hệt).")
+                .help("Tìm cả ảnh trùng lặp lưu lại từ Zalo, Messenger hoặc tải về ở những ngày khác nhau.")
 
             Spacer()
 
-            // Primary Scan / Stop button
             if viewModel.isScanning {
-                Button {
+                Button("Dừng") {
                     viewModel.cancelScan()
-                } label: {
-                    Label("Dừng", systemImage: "stop.fill")
-                        .font(.callout.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.red)
+                .tint(DesignTokens.destructive)
                 .controlSize(.regular)
             } else {
-                Button {
+                Button("Quét") {
                     viewModel.startScan()
-                } label: {
-                    Label("Quét ngay", systemImage: "sparkle.magnifyingglass")
-                        .font(.callout.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.regular)
                 .disabled(viewModel.isPerformingAction || viewModel.isCompressing)
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 8)
         .background(.bar)
     }
@@ -453,9 +403,6 @@ public struct ContentView: View {
 
     private var scanProgressBar: some View {
         HStack(spacing: 10) {
-            ProgressView()
-                .controlSize(.small)
-
             Text(viewModel.scanProgress.phase.isEmpty ? "Đang quét thư viện..." : viewModel.scanProgress.phase)
                 .font(.caption.weight(.medium))
                 .lineLimit(1)
@@ -470,22 +417,20 @@ public struct ContentView: View {
                 Text(
                     "\(viewModel.scanProgress.completed) / \(viewModel.scanProgress.total) (\(Int((viewModel.scanProgress.fraction * 100).rounded()))%)"
                 )
-                .font(.caption.monospacedDigit().weight(.semibold))
+                .font(.caption)
+                .tabularDigits()
                 .foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 6)
-        .background(Color.accentColor.opacity(0.06))
+        .background(DesignTokens.panelBackground)
     }
 
     // MARK: - Subtle Safety Footer Banner
 
     private var safetyFooterBanner: some View {
         HStack(spacing: 8) {
-            Image(systemName: "shield.checkered")
-                .font(.caption)
-                .foregroundStyle(.green)
             Text("Mọi thao tác xóa đều chuyển vào Đã xóa gần đây (30 ngày) trong Apple Photos — an toàn, có thể hoàn tác.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -494,30 +439,26 @@ public struct ContentView: View {
             if viewModel.authStatus == .limited {
                 Text("Truy cập Ảnh giới hạn")
                     .font(.caption2)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(DesignTokens.warning)
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 6)
         .background(.bar)
     }
 
-    // MARK: - Toast Pill
+    // MARK: - Quiet Toast Pill
 
     private func toastOverlay(_ toast: ToastMessage) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: toast.systemImage)
-                .foregroundStyle(toast.isError ? .red : .green)
-            Text(toast.text)
-                .font(.callout.weight(.medium))
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(.ultraThickMaterial, in: Capsule())
-        .overlay(
-            Capsule()
-                .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+        Text(toast.text)
+            .font(.callout.weight(.medium))
+            .foregroundStyle(toast.isError ? DesignTokens.destructive : .primary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DesignTokens.cardRadius))
+            .overlay(
+                RoundedRectangle(cornerRadius: DesignTokens.cardRadius)
+                    .stroke(toast.isError ? DesignTokens.destructive.opacity(0.45) : DesignTokens.hairline, lineWidth: 1)
+            )
     }
 }

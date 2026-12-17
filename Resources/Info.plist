@@ -5,17 +5,17 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>vi</string>
     <key>CFBundleDisplayName</key>
-    <string>NuoiEm Cleaner</string>
+    <string>MacPhotosClean</string>
     <key>CFBundleExecutable</key>
-    <string>NuoiEmCleaner</string>
+    <string>MacPhotosClean</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>com.nuoiem.cleaner</string>
+    <string>com.gonhunter.macphotosclean</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>NuoiEm Cleaner</string>
+    <string>MacPhotosClean</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -27,7 +27,7 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSPhotoLibraryUsageDescription</key>
-    <string>NuoiEm Cleaner cần quyền truy cập thư viện Ảnh để quét ảnh rác, gom nhóm ảnh tương tự, lưu ảnh đẹp vào album QuaTangEm và chuyển ảnh không cần thiết vào Đã xóa gần đây một cách an toàn.</string>
+    <string>MacPhotosClean cần quyền truy cập thư viện Ảnh để quét ảnh rác, gom nhóm ảnh tương tự, phân loại ảnh offline, nén ảnh/video an toàn và tạo video kỷ niệm ngay trên máy Mac của bạn.</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
 </dict>

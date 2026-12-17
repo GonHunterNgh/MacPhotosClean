@@ -1,7 +1,7 @@
 import SwiftUI
 @preconcurrency import AppKit
 import UniformTypeIdentifiers
-import NuoiEmCore
+import MacPhotosCore
 
 public struct VisualSearchView: View {
     @Bindable public var viewModel: AppViewModel
@@ -10,7 +10,7 @@ public struct VisualSearchView: View {
     @State private var showDeleteConfirm = false
 
     private let columns = [
-        GridItem(.adaptive(minimum: 165, maximum: 195), spacing: 12)
+        GridItem(.adaptive(minimum: 165, maximum: 195), spacing: DesignTokens.gridSpacing)
     ]
 
     public init(viewModel: AppViewModel) {
@@ -25,10 +25,11 @@ public struct VisualSearchView: View {
             if !hasActiveQuery {
                 emptyNoQueryState
             } else if viewModel.isSearchingVisual && viewModel.visualSearchMatches.isEmpty {
-                VStack(spacing: 12) {
+                VStack(spacing: 10) {
                     Spacer()
                     ProgressView()
-                    Text("Đang tìm ảnh tương tự trong bộ nhớ đệm AI...")
+                        .controlSize(.small)
+                    Text("Đang tìm ảnh tương tự trong bộ nhớ đệm...")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -38,20 +39,21 @@ public struct VisualSearchView: View {
                 emptyNoMatchesState
             } else {
                 ScrollView {
-                    LazyVGrid(columns: columns, spacing: 12) {
+                    LazyVGrid(columns: columns, spacing: DesignTokens.gridSpacing) {
                         ForEach(viewModel.visualSearchMatches) { match in
                             VisualSearchMatchCell(
                                 match: match,
                                 fileSizeBytes: viewModel.exactFileSize(for: match.photo),
                                 isSelected: viewModel.selectedVisualSearchIDs.contains(match.id),
-                                inCurated: viewModel.isInCurated(match.photo.id),
+                                inPicked: viewModel.isInCurated(match.photo.id),
                                 viewModel: viewModel
                             )
                             .equatable()
                         }
                     }
-                    .padding(16)
+                    .padding(DesignTokens.barHorizontalPadding)
                 }
+                .background(DesignTokens.canvasBackground)
             }
 
             if !viewModel.selectedVisualSearchIDs.isEmpty {
@@ -59,6 +61,7 @@ public struct VisualSearchView: View {
                 bulkActionBar
             }
         }
+        .background(DesignTokens.canvasBackground)
         .onChange(of: viewModel.visualSearchThreshold) { _, _ in
             Task { await viewModel.rerunVisualSearchWithCurrentThreshold() }
         }
@@ -88,78 +91,73 @@ public struct VisualSearchView: View {
 
     private var queryControlPanel: some View {
         HStack(spacing: 16) {
-            // Drag-and-drop query image dropzone + active preview
+            // Drag-and-drop query dropzone + preview (flat, no nested card chrome)
             HStack(spacing: 12) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(isDropTargeted ? Color.accentColor.opacity(0.12) : Color(nsColor: .controlBackgroundColor))
-                        .frame(width: 92, height: 92)
+                    RoundedRectangle(cornerRadius: DesignTokens.cardRadius)
+                        .fill(isDropTargeted ? DesignTokens.accent.opacity(0.10) : DesignTokens.canvasBackground)
+                        .frame(width: 84, height: 84)
 
                     if let queryImage = viewModel.visualSearchQueryImage {
                         Image(nsImage: queryImage)
                             .resizable()
                             .aspectRatio(contentMode: .fill)
-                            .frame(width: 92, height: 92)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .frame(width: 84, height: 84)
+                            .clipShape(RoundedRectangle(cornerRadius: DesignTokens.cardRadius))
                     } else if let assetID = viewModel.visualSearchQueryAssetID {
                         PhotoThumbnailView(
                             assetID: assetID,
-                            targetSize: CGSize(width: 240, height: 240),
+                            targetSize: DesignTokens.thumbnailTargetSize,
                             contentMode: .fill,
                             viewModel: viewModel
                         )
-                        .frame(width: 92, height: 92)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .frame(width: 84, height: 84)
+                        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.cardRadius))
                     } else {
-                        VStack(spacing: 4) {
-                            Image(systemName: "photo.badge.plus")
-                                .font(.title2)
-                                .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
-                            Text("Kéo ảnh vào")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
+                        Text("Kéo ảnh vào")
+                            .font(.caption2)
+                            .foregroundStyle(isDropTargeted ? DesignTokens.accent : .secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(6)
                     }
                 }
                 .overlay(
-                    RoundedRectangle(cornerRadius: 10)
+                    RoundedRectangle(cornerRadius: DesignTokens.cardRadius)
                         .strokeBorder(
-                            isDropTargeted ? Color.accentColor : Color.secondary.opacity(0.35),
-                            style: StrokeStyle(lineWidth: isDropTargeted ? 2 : 1, dash: hasActiveQuery ? [] : [5, 3])
+                            isDropTargeted ? DesignTokens.accent : DesignTokens.hairline,
+                            style: StrokeStyle(lineWidth: isDropTargeted ? 1.8 : 1, dash: hasActiveQuery ? [] : [5, 3])
                         )
                 )
 
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Text("Tìm kiếm bằng hình ảnh (< 0.1s)")
+                    HStack(spacing: 8) {
+                        Text("Tìm kiếm bằng hình ảnh")
                             .font(.headline)
                         if viewModel.visualSearchQueryAssetID != nil {
                             Text("Từ Thư viện")
-                                .font(.caption2.bold())
-                                .padding(.horizontal, 7)
+                                .font(.caption2.weight(.medium))
+                                .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(Color.accentColor.opacity(0.16), in: Capsule())
-                                .foregroundStyle(Color.accentColor)
+                                .background(DesignTokens.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
+                                .foregroundStyle(DesignTokens.accent)
                         } else if viewModel.visualSearchQueryImage != nil {
                             Text("Từ máy tính")
-                                .font(.caption2.bold())
-                                .padding(.horizontal, 7)
+                                .font(.caption2.weight(.medium))
+                                .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(Color.purple.opacity(0.16), in: Capsule())
-                                .foregroundStyle(.purple)
+                                .background(DesignTokens.mutedTagBackground, in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
+                                .foregroundStyle(.secondary)
                         }
                     }
 
-                    Text("Kéo thả ảnh từ Finder/trình duyệt vào khung này, hoặc chuột phải bất kỳ ảnh nào → \"Tìm ảnh tương tự\".")
+                    Text("Kéo thả ảnh vào khung bên trái, chọn ảnh từ máy, hoặc chuột phải ảnh bất kỳ để tìm ảnh tương tự.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
 
                     HStack(spacing: 8) {
-                        Button {
+                        Button("Chọn ảnh từ máy...") {
                             chooseQueryImageFromDisk()
-                        } label: {
-                            Label("Chọn ảnh từ máy...", systemImage: "folder.badge.plus")
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
@@ -177,15 +175,6 @@ public struct VisualSearchView: View {
                     }
                 }
             }
-            .padding(10)
-            .background(
-                isDropTargeted ? Color.accentColor.opacity(0.06) : Color(nsColor: .controlBackgroundColor).opacity(0.5),
-                in: RoundedRectangle(cornerRadius: 12)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 12)
-                    .stroke(isDropTargeted ? Color.accentColor : Color.secondary.opacity(0.2), lineWidth: isDropTargeted ? 2 : 1)
-            )
             .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
                 handleDrop(providers: providers)
             }
@@ -193,53 +182,51 @@ public struct VisualSearchView: View {
             Spacer(minLength: 8)
 
             // Live Similarity Threshold Slider
-            VStack(alignment: .trailing, spacing: 8) {
-                HStack(spacing: 8) {
+            VStack(alignment: .trailing, spacing: 6) {
+                HStack(spacing: 6) {
                     Text("Ngưỡng giống tối thiểu:")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                     Text("\(Int((viewModel.visualSearchThreshold * 100).rounded()))%")
-                        .font(.callout.bold().monospacedDigit())
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.16), in: Capsule())
-                        .foregroundStyle(Color.accentColor)
+                        .font(.callout.weight(.semibold))
+                        .tabularDigits()
+                        .foregroundStyle(DesignTokens.accent)
                 }
 
                 HStack(spacing: 8) {
                     Text("50%")
-                        .font(.caption2.monospacedDigit())
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .tabularDigits()
                     Slider(value: $viewModel.visualSearchThreshold, in: 0.50...0.95, step: 0.01)
-                        .frame(width: 200)
+                        .frame(width: 196)
                     Text("95%")
-                        .font(.caption2.monospacedDigit())
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .tabularDigits()
                 }
 
-                HStack(spacing: 8) {
-                    if viewModel.isSearchingVisual {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text("Đang tìm...")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else if hasActiveQuery {
-                        Text("Tìm thấy \(viewModel.visualSearchMatches.count) ảnh khớp")
-                            .font(.caption.monospacedDigit().weight(.medium))
-                            .foregroundStyle(viewModel.visualSearchMatches.isEmpty ? .orange : .green)
-                    } else {
-                        Text("Cache sẵn sàng: \(viewModel.cacheStats.entryCount) ảnh")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
+                if viewModel.isSearchingVisual {
+                    Text("Đang tìm...")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if hasActiveQuery {
+                    Text("Tìm thấy \(viewModel.visualSearchMatches.count) ảnh khớp")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(viewModel.visualSearchMatches.isEmpty ? DesignTokens.warning : DesignTokens.keep)
+                        .tabularDigits()
+                } else {
+                    Text("Cache sẵn sàng: \(viewModel.cacheStats.entryCount) ảnh")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .tabularDigits()
                 }
             }
-            .frame(minWidth: 270)
+            .frame(minWidth: 260)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 12)
-        .background(.background)
+        .background(DesignTokens.panelBackground)
     }
 
     // MARK: - Bottom Bulk Action Bar
@@ -248,12 +235,14 @@ public struct VisualSearchView: View {
         HStack(spacing: 10) {
             HStack(spacing: 6) {
                 Text("Đã chọn \(viewModel.selectedVisualSearchIDs.count) ảnh")
-                    .font(.callout.weight(.semibold).monospacedDigit())
+                    .font(.callout.weight(.semibold))
+                    .tabularDigits()
                 Text("·")
                     .foregroundStyle(.secondary)
                 Text("~\(Formatters.fileSize(selectedMatchesBytes))")
-                    .font(.callout.monospacedDigit())
+                    .font(.callout)
                     .foregroundStyle(.secondary)
+                    .tabularDigits()
             }
 
             Divider()
@@ -273,61 +262,48 @@ public struct VisualSearchView: View {
 
             Spacer()
 
-            Button {
+            Button("Thêm vào Chọn ảnh & Video") {
                 Task { await viewModel.addSelectedVisualSearchToCurated() }
-            } label: {
-                Label("❤️ Thêm vào QuaTangEm", systemImage: "heart.fill")
             }
             .buttonStyle(.bordered)
-            .tint(.pink)
             .disabled(viewModel.isPerformingAction)
 
-            Button {
+            Button("Chuyển vào Đã xóa gần đây") {
                 showDeleteConfirm = true
-            } label: {
-                Label("Chuyển vào Đã xóa gần đây", systemImage: "trash.fill")
-                    .font(.callout.weight(.semibold))
             }
             .buttonStyle(.borderedProminent)
-            .tint(.red)
+            .tint(DesignTokens.destructive)
             .disabled(viewModel.isPerformingAction)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.horizontal, DesignTokens.barHorizontalPadding)
+        .padding(.vertical, DesignTokens.barVerticalPadding)
         .background(.bar)
     }
 
     // MARK: - Empty States
 
     private var emptyNoQueryState: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 12) {
             Spacer()
-            Image(systemName: "sparkle.magnifyingglass")
-                .font(.system(size: 50))
-                .foregroundStyle(Color.accentColor.opacity(0.8))
-            Text("Tìm mọi ảnh tương tự trong tích tắc")
+            Text("Tìm ảnh tương tự trong tích tắc")
                 .font(.title3.weight(.semibold))
-            Text("Kéo thả một bức ảnh bất kỳ vào khung phía trên, bấm \"Chọn ảnh từ máy...\", hoặc chuột phải vào ảnh trong Thư viện / Ảnh tương tự rồi chọn \"🔍 Tìm ảnh tương tự\".")
+            Text("Kéo thả một ảnh bất kỳ vào khung phía trên, bấm \"Chọn ảnh từ máy...\", hoặc chuột phải vào ảnh trong Thư viện hay Ảnh tương tự rồi chọn \"Tìm ảnh tương tự\".")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 500)
 
             HStack(spacing: 10) {
-                Button {
+                Button("Chọn ảnh từ máy...") {
                     chooseQueryImageFromDisk()
-                } label: {
-                    Label("Chọn ảnh từ máy...", systemImage: "folder.badge.plus")
                 }
                 .buttonStyle(.borderedProminent)
-                .controlSize(.large)
 
                 if viewModel.cacheStats.entryCount == 0 && !viewModel.isScanning {
                     Button("Quét thư viện để tạo chỉ mục") {
                         viewModel.startScan()
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.large)
                 }
             }
             Spacer()
@@ -338,14 +314,11 @@ public struct VisualSearchView: View {
     private var emptyNoMatchesState: some View {
         VStack(spacing: 12) {
             Spacer()
-            Image(systemName: "magnifyingglass.circle")
-                .font(.system(size: 42))
-                .foregroundStyle(.secondary)
             Text("Không tìm thấy ảnh nào giống từ \(Int((viewModel.visualSearchThreshold * 100).rounded()))% trở lên")
                 .font(.headline)
 
             if viewModel.cacheStats.entryCount == 0 {
-                Text("Thư viện chưa có dữ liệu đặc trưng AI trong cache. Hãy bấm \"Quét ngay\" trước để kích hoạt tìm kiếm tức thì.")
+                Text("Thư viện chưa có dữ liệu đặc trưng trong cache. Hãy bấm \"Quét\" trước để kích hoạt tìm kiếm tức thì.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -431,23 +404,23 @@ private struct VisualSearchMatchCell: View, Equatable {
     let match: VisualSearchMatch
     let fileSizeBytes: Int64
     let isSelected: Bool
-    let inCurated: Bool
+    let inPicked: Bool
     let viewModel: AppViewModel
 
     nonisolated static func == (lhs: VisualSearchMatchCell, rhs: VisualSearchMatchCell) -> Bool {
         lhs.match == rhs.match
             && lhs.fileSizeBytes == rhs.fileSizeBytes
             && lhs.isSelected == rhs.isSelected
-            && lhs.inCurated == rhs.inCurated
+            && lhs.inPicked == rhs.inPicked
     }
 
     private var badgeColor: Color {
         if match.similarityPercent >= 85 {
-            return .green
+            return DesignTokens.keep
         } else if match.similarityPercent >= 70 {
-            return .blue
+            return DesignTokens.accent
         } else {
-            return .orange
+            return DesignTokens.warning
         }
     }
 
@@ -456,7 +429,7 @@ private struct VisualSearchMatchCell: View, Equatable {
             ZStack(alignment: .top) {
                 PhotoThumbnailView(
                     assetID: match.photo.id,
-                    targetSize: CGSize(width: 240, height: 240),
+                    targetSize: DesignTokens.thumbnailTargetSize,
                     contentMode: .fill,
                     viewModel: viewModel
                 )
@@ -464,24 +437,34 @@ private struct VisualSearchMatchCell: View, Equatable {
                 .frame(maxWidth: .infinity)
                 .clipped()
 
-                // Top overlays: selection checkbox + vivid similarity % badge
+                // Top overlays: selection indicator + similarity % badge
                 HStack(alignment: .top) {
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .font(.callout.weight(.semibold))
-                        .foregroundStyle(isSelected ? Color.accentColor : Color.white.opacity(0.9))
-                        .padding(3)
-                        .background(isSelected ? Color.white : Color.black.opacity(0.45), in: Circle())
+                    Circle()
+                        .fill(isSelected ? DesignTokens.accent : Color.black.opacity(0.38))
+                        .frame(width: 18, height: 18)
+                        .overlay(
+                            Circle()
+                                .stroke(Color.white.opacity(0.9), lineWidth: 1.2)
+                        )
+                        .overlay {
+                            if isSelected {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                        }
 
                     Spacer()
 
                     Text("\(match.similarityPercent)% giống")
-                        .font(.caption2.bold().monospacedDigit())
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(badgeColor.opacity(0.92), in: Capsule())
+                        .font(.caption2.weight(.semibold))
+                        .tabularDigits()
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(badgeColor.opacity(0.92), in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
                         .foregroundStyle(.white)
                 }
-                .padding(8)
+                .padding(7)
 
                 // Bottom-right quick heart toggle
                 VStack {
@@ -489,40 +472,42 @@ private struct VisualSearchMatchCell: View, Equatable {
                     HStack {
                         Spacer()
                         Button {
-                            Task { await viewModel.toggleCurated(photoID: match.photo.id) }
+                            viewModel.toggleStoryPick(photoID: match.photo.id)
                         } label: {
-                            Image(systemName: inCurated ? "heart.fill" : "heart")
-                                .font(.caption.bold())
-                                .padding(6)
-                                .background(.black.opacity(0.66), in: Circle())
-                                .foregroundStyle(inCurated ? .pink : .white)
+                            Image(systemName: inPicked ? "heart.fill" : "heart")
+                                .font(.caption2.weight(.semibold))
+                                .padding(5)
+                                .background(.black.opacity(0.64), in: Circle())
+                                .foregroundStyle(inPicked ? DesignTokens.favorite : .white)
                         }
                         .buttonStyle(.plain)
-                        .help(inCurated ? "Bỏ khỏi QuaTangEm" : "Thêm vào QuaTangEm")
+                        .help(inPicked ? "Bỏ khỏi Chọn ảnh & Video" : "Thêm vào Chọn ảnh & Video")
                     }
-                    .padding(8)
+                    .padding(7)
                 }
             }
 
             HStack(spacing: 4) {
-                Text(Formatters.dateTime(match.photo.creationDate))
+                Text(Formatters.dateOnly(match.photo.creationDate))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .tabularDigits()
                 Spacer(minLength: 4)
                 Text(Formatters.fileSize(fileSizeBytes))
-                    .font(.caption2.monospacedDigit().weight(.medium))
+                    .font(.caption2.weight(.medium))
+                    .tabularDigits()
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 7)
-            .background(Color(nsColor: .controlBackgroundColor))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(DesignTokens.panelBackground)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.cardRadius))
         .overlay(
-            RoundedRectangle(cornerRadius: 10)
+            RoundedRectangle(cornerRadius: DesignTokens.cardRadius)
                 .stroke(
-                    isSelected ? Color.accentColor : Color.secondary.opacity(0.22),
-                    lineWidth: isSelected ? 2.5 : 1
+                    isSelected ? DesignTokens.accent : DesignTokens.hairline,
+                    lineWidth: isSelected ? 2 : 1
                 )
         )
         .contentShape(Rectangle())
@@ -533,33 +518,22 @@ private struct VisualSearchMatchCell: View, Equatable {
             viewModel.toggleVisualSearchSelection(match.id)
         }
         .contextMenu {
-            Button {
+            Button("Tìm ảnh giống ảnh này") {
                 Task { await viewModel.searchSimilar(toAssetID: match.photo.id) }
-            } label: {
-                Label("🔍 Tìm ảnh giống ảnh này", systemImage: "sparkle.magnifyingglass")
             }
 
-            Button {
-                Task { await viewModel.toggleCurated(photoID: match.photo.id) }
-            } label: {
-                Label(
-                    inCurated ? "❤️ Bỏ khỏi QuaTangEm" : "❤️ Thêm vào QuaTangEm",
-                    systemImage: inCurated ? "heart.slash" : "heart.fill"
-                )
+            Button(inPicked ? "Bỏ khỏi Chọn ảnh & Video" : "Thêm vào Chọn ảnh & Video") {
+                viewModel.toggleStoryPick(photoID: match.photo.id)
             }
 
-            Button {
+            Button("Mở trong Nén & Tiết kiệm") {
                 viewModel.sendToCompression(assetIDs: [match.photo.id])
-            } label: {
-                Label("🗜 Mở trong Nén & Tiết kiệm", systemImage: "arrow.down.right.and.arrow.up.left")
             }
 
             Divider()
 
-            Button {
+            Button("Xem lớn") {
                 viewModel.previewPhoto = match.photo
-            } label: {
-                Label("Xem lớn", systemImage: "magnifyingglass")
             }
         }
     }

@@ -1,6 +1,6 @@
 import SwiftUI
 @preconcurrency import AppKit
-import NuoiEmCore
+import MacPhotosCore
 
 public struct JunkCleanerView: View {
     @Bindable public var viewModel: AppViewModel
@@ -10,7 +10,7 @@ public struct JunkCleanerView: View {
     @State private var keyMonitor: Any?
 
     private let columns = [
-        GridItem(.adaptive(minimum: 175, maximum: 210), spacing: 12)
+        GridItem(.adaptive(minimum: 175, maximum: 210), spacing: DesignTokens.gridSpacing)
     ]
 
     public init(viewModel: AppViewModel) {
@@ -35,7 +35,7 @@ public struct JunkCleanerView: View {
                 emptyFilteredState
             } else {
                 ScrollView {
-                    LazyVGrid(columns: columns, spacing: 12) {
+                    LazyVGrid(columns: columns, spacing: DesignTokens.gridSpacing) {
                         ForEach(viewModel.filteredJunkItems) { item in
                             JunkTileView(
                                 item: item,
@@ -52,14 +52,15 @@ public struct JunkCleanerView: View {
                                 onSearchSimilar: {
                                     Task { await viewModel.searchSimilar(toAssetID: item.photo.id) }
                                 },
-                                onToggleCurated: {
-                                    Task { await viewModel.toggleCurated(photoID: item.photo.id) }
+                                onTogglePicked: {
+                                    viewModel.toggleStoryPick(photoID: item.photo.id)
                                 }
                             )
                         }
                     }
                     .padding(14)
                 }
+                .background(DesignTokens.canvasBackground)
             }
         }
         .alert("Xác nhận chuyển vào Đã xóa gần đây", isPresented: $showDeleteConfirm) {
@@ -86,6 +87,8 @@ public struct JunkCleanerView: View {
         }
         .onAppear {
             installKeyMonitor()
+            let ids = Array(viewModel.filteredJunkItems.prefix(60).map(\.id))
+            viewModel.prefetchThumbnails(assetIDs: ids)
         }
         .onDisappear {
             removeKeyMonitor()
@@ -99,73 +102,41 @@ public struct JunkCleanerView: View {
         let moreText = viewModel.emptyAlbums.count > 3 ? ", ..." : ""
 
         return HStack(spacing: 10) {
-            Image(systemName: "folder.badge.questionmark")
-                .foregroundStyle(.orange)
-            Text("Phát hiện \(viewModel.emptyAlbums.count) album rỗng (0 ảnh) như \(previewNames)\(moreText)")
+            Text("Phát hiện \(viewModel.emptyAlbums.count) album rỗng (0 ảnh): \(previewNames)\(moreText)")
                 .font(.callout)
+                .foregroundStyle(.primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer()
-            Button {
+            Button("Dọn album rỗng") {
                 showEmptyAlbumsConfirm = true
-            } label: {
-                Label("Dọn sạch album rỗng", systemImage: "folder.badge.minus")
-                    .font(.caption.weight(.semibold))
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.orange)
+            .buttonStyle(.bordered)
             .controlSize(.small)
             .disabled(viewModel.isPerformingAction)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 8)
-        .background(Color.orange.opacity(0.09))
+        .background(DesignTokens.warning.opacity(0.08))
     }
 
     // MARK: - Filter Chips & Action Toolbar
 
     private var filterAndActionBar: some View {
-        VStack(spacing: 10) {
-            // Filter chips row
-            HStack(spacing: 8) {
+        VStack(spacing: 8) {
+            HStack(spacing: 6) {
                 ForEach(JunkFilter.allOptions) { filter in
-                    let isSelected = viewModel.junkFilter == filter
-                    let count = viewModel.junkCount(for: filter)
-
-                    Button {
+                    QuietFilterChip(
+                        title: filter.title,
+                        count: viewModel.junkCount(for: filter),
+                        isSelected: viewModel.junkFilter == filter
+                    ) {
                         viewModel.junkFilter = filter
                         if let first = viewModel.filteredJunkItems.first,
                            viewModel.focusedJunkID == nil || !viewModel.filteredJunkItems.contains(where: { $0.id == viewModel.focusedJunkID }) {
                             viewModel.focusedJunkID = first.id
                         }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: iconName(for: filter))
-                                .font(.caption)
-                            Text(filter.title)
-                                .font(.callout.weight(isSelected ? .semibold : .regular))
-                            Text("\(count)")
-                                .font(.caption.monospacedDigit().weight(.semibold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(
-                                    isSelected ? Color.white.opacity(0.24) : Color.secondary.opacity(0.16),
-                                    in: Capsule()
-                                )
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(
-                            isSelected ? Color.accentColor : Color(nsColor: .controlBackgroundColor),
-                            in: Capsule()
-                        )
-                        .foregroundStyle(isSelected ? .white : .primary)
-                        .overlay(
-                            Capsule()
-                                .stroke(isSelected ? Color.clear : Color.secondary.opacity(0.25), lineWidth: 1)
-                        )
                     }
-                    .buttonStyle(.plain)
                 }
 
                 Spacer()
@@ -175,76 +146,72 @@ public struct JunkCleanerView: View {
                     .foregroundStyle(.secondary)
             }
 
-            // Selection & Delete Toolbar
-            HStack(spacing: 10) {
-                Button("Chọn tất cả mục đang lọc") {
+            HStack(spacing: 8) {
+                Button("Chọn tất cả") {
                     viewModel.selectAllFilteredJunk()
                 }
                 .buttonStyle(.bordered)
+                .controlSize(.small)
                 .disabled(viewModel.filteredJunkItems.isEmpty || viewModel.isPerformingAction)
 
                 Button("Bỏ chọn") {
                     viewModel.deselectAllJunk()
                 }
                 .buttonStyle(.bordered)
+                .controlSize(.small)
                 .disabled(viewModel.selectedJunkIDs.isEmpty || viewModel.isPerformingAction)
 
                 Divider()
-                    .frame(height: 18)
+                    .frame(height: 16)
 
                 if viewModel.selectedJunkIDs.isEmpty {
-                    Text("Chưa chọn ảnh nào · Tổng \(viewModel.filteredJunkItems.count) mục đang hiển thị")
+                    Text("Hiển thị \(viewModel.filteredJunkItems.count) mục")
                         .font(.callout)
+                        .tabularDigits()
                         .foregroundStyle(.secondary)
                 } else {
                     HStack(spacing: 6) {
                         Text("Đã chọn \(viewModel.selectedJunkIDs.count) mục")
-                            .font(.callout.weight(.semibold))
+                            .font(.callout.weight(.medium))
+                            .tabularDigits()
                         Text("·")
                             .foregroundStyle(.secondary)
                         Text("Tiết kiệm ~\(Formatters.fileSize(viewModel.selectedJunkBytes))")
-                            .font(.callout.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(.green)
+                            .font(.callout.weight(.medium))
+                            .tabularDigits()
+                            .foregroundStyle(DesignTokens.keep)
                     }
                 }
 
                 Spacer()
 
-                Button {
+                Button("Chuyển \(viewModel.selectedJunkIDs.count) ảnh vào Đã xóa gần đây") {
                     showDeleteConfirm = true
-                } label: {
-                    Label(
-                        "Chuyển \(viewModel.selectedJunkIDs.count) ảnh vào Đã xóa gần đây",
-                        systemImage: "trash.fill"
-                    )
-                    .font(.callout.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.red)
+                .tint(DesignTokens.destructive)
+                .controlSize(.regular)
                 .disabled(viewModel.selectedJunkIDs.isEmpty || viewModel.isPerformingAction)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(.background)
+        .padding(.horizontal, DesignTokens.barHorizontalPadding)
+        .padding(.vertical, DesignTokens.barVerticalPadding)
+        .background(DesignTokens.panelBackground.opacity(0.6))
     }
 
     // MARK: - Empty States
 
     private var emptyBeforeScan: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 12) {
             Spacer()
-            Image(systemName: "sparkles.rectangle.stack")
-                .font(.system(size: 48))
-                .foregroundStyle(.secondary)
             Text("Sẵn sàng dọn ảnh rác")
                 .font(.title3.weight(.semibold))
-            Text("Chọn phạm vi thời gian hoặc album ở thanh trên rồi bấm \"Quét ngay\" để phát hiện ảnh chụp màn hình, ảnh mờ và video nặng.")
+            Text("Chọn phạm vi thời gian hoặc album ở thanh trên rồi bấm Quét để phát hiện ảnh chụp màn hình, ảnh mờ và video nặng.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 460)
-            Button("Quét ngay") {
+            Button("Quét") {
                 viewModel.startScan()
             }
             .buttonStyle(.borderedProminent)
@@ -252,21 +219,19 @@ public struct JunkCleanerView: View {
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DesignTokens.canvasBackground)
     }
 
     private var emptyCleanState: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
             Spacer()
-            Image(systemName: "checkmark.seal.fill")
-                .font(.system(size: 48))
-                .foregroundStyle(.green)
-            Text("Thư viện rất sạch sẽ!")
+            Text("Thư viện sạch sẽ")
                 .font(.title3.weight(.semibold))
             Text("Không phát hiện ảnh rác nào trong phạm vi đã quét.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
             if !viewModel.similarGroups.isEmpty {
-                Button("Chuyển sang Ảnh tương tự (\(viewModel.similarGroups.count) nhóm)") {
+                Button("Mở Ảnh tương tự (\(viewModel.similarGroups.count) nhóm)") {
                     viewModel.selectedTab = .similar
                 }
                 .buttonStyle(.borderedProminent)
@@ -275,14 +240,12 @@ public struct JunkCleanerView: View {
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DesignTokens.canvasBackground)
     }
 
     private var emptyFilteredState: some View {
         VStack(spacing: 10) {
             Spacer()
-            Image(systemName: "line.3.horizontal.decrease.circle")
-                .font(.system(size: 38))
-                .foregroundStyle(.secondary)
             Text("Không có mục nào trong bộ lọc \"\(viewModel.junkFilter.title)\"")
                 .font(.headline)
             Button("Xem tất cả (\(viewModel.junkItems.count))") {
@@ -292,6 +255,7 @@ public struct JunkCleanerView: View {
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DesignTokens.canvasBackground)
     }
 
     // MARK: - Space Lightbox Keyboard Monitor
@@ -345,20 +309,9 @@ public struct JunkCleanerView: View {
             self.keyMonitor = nil
         }
     }
-
-    // MARK: - Helpers
-
-    private func iconName(for filter: JunkFilter) -> String {
-        switch filter {
-        case .all: return "square.grid.2x2"
-        case .category(.screenshot): return "camera.viewfinder"
-        case .category(.blurryOrLowQuality): return "aqi.low"
-        case .category(.largeVideo): return "video.fill"
-        }
-    }
 }
 
-// MARK: - Isolated Equatable Junk Tile (Anti-Lag: No shadows, 240x240 thumbs)
+// MARK: - Isolated Equatable Junk Tile (Quiet, No shadows, 240x240 thumbs)
 
 private struct JunkTileView: View, Equatable {
     let item: JunkItem
@@ -368,7 +321,7 @@ private struct JunkTileView: View, Equatable {
     let onToggle: () -> Void
     let onPreview: () -> Void
     let onSearchSimilar: () -> Void
-    let onToggleCurated: () -> Void
+    let onTogglePicked: () -> Void
 
     nonisolated static func == (lhs: JunkTileView, rhs: JunkTileView) -> Bool {
         lhs.item == rhs.item
@@ -381,7 +334,7 @@ private struct JunkTileView: View, Equatable {
             ZStack(alignment: .top) {
                 PhotoThumbnailView(
                     assetID: item.photo.id,
-                    targetSize: CGSize(width: 240, height: 240),
+                    targetSize: DesignTokens.thumbnailTargetSize,
                     contentMode: .fill,
                     viewModel: viewModel
                 )
@@ -390,17 +343,23 @@ private struct JunkTileView: View, Equatable {
                 .clipped()
 
                 HStack(alignment: .top) {
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .font(.title3)
-                        .foregroundStyle(isSelected ? .red : .white)
+                    Text(isSelected ? "Xóa" : "Chọn")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            isSelected ? DesignTokens.destructive : Color.black.opacity(0.55),
+                            in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius)
+                        )
+                        .foregroundStyle(.white)
 
                     Spacer()
 
                     Text(shortCategoryLabel(for: item.category))
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(categoryColor(for: item.category).opacity(0.9), in: Capsule())
+                        .font(.caption2.weight(.medium))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(.black.opacity(0.68), in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
                         .foregroundStyle(.white)
                 }
                 .padding(7)
@@ -409,19 +368,20 @@ private struct JunkTileView: View, Equatable {
                     Spacer()
                     HStack {
                         if item.photo.isVideo {
-                            Label(Formatters.duration(item.photo.duration), systemImage: "video.fill")
-                                .font(.caption2.monospacedDigit().bold())
+                            Text(Formatters.duration(item.photo.duration))
+                                .font(.caption2.weight(.semibold))
+                                .tabularDigits()
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(.black.opacity(0.72), in: Capsule())
+                                .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
                                 .foregroundStyle(.white)
                         }
                         Spacer()
                         Button(action: onPreview) {
                             Image(systemName: "magnifyingglass")
-                                .font(.caption.bold())
-                                .padding(6)
-                                .background(.black.opacity(0.65), in: Circle())
+                                .font(.caption2.weight(.semibold))
+                                .padding(5)
+                                .background(.black.opacity(0.62), in: Circle())
                                 .foregroundStyle(.white)
                         }
                         .buttonStyle(.plain)
@@ -434,12 +394,13 @@ private struct JunkTileView: View, Equatable {
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
                     Text(Formatters.fileSize(item.photo.estimatedFileSize))
-                        .font(.caption.bold().monospacedDigit())
+                        .font(.caption.weight(.medium))
+                        .tabularDigits()
                     Spacer()
-                    Text(Formatters.dateTime(item.photo.creationDate))
+                    Text(Formatters.dateOnly(item.photo.creationDate))
                         .font(.caption2)
+                        .tabularDigits()
                         .foregroundStyle(.secondary)
-                        .lineLimit(1)
                 }
                 Text(item.reason)
                     .font(.caption2)
@@ -449,14 +410,14 @@ private struct JunkTileView: View, Equatable {
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 7)
-            .background(Color(nsColor: .controlBackgroundColor))
+            .background(DesignTokens.panelBackground)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 9))
+        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.cardRadius))
         .overlay(
-            RoundedRectangle(cornerRadius: 9)
+            RoundedRectangle(cornerRadius: DesignTokens.cardRadius)
                 .stroke(
-                    isSelected ? Color.red : (isFocused ? Color.accentColor.opacity(0.8) : Color.secondary.opacity(0.22)),
-                    lineWidth: isSelected ? 2.5 : (isFocused ? 1.5 : 1)
+                    isSelected ? DesignTokens.destructive : (isFocused ? DesignTokens.accent.opacity(0.7) : DesignTokens.hairline),
+                    lineWidth: isSelected ? 2 : (isFocused ? 1.5 : 1)
                 )
         )
         .contentShape(Rectangle())
@@ -465,25 +426,17 @@ private struct JunkTileView: View, Equatable {
         .contextMenu {
             Button("Xem lớn", action: onPreview)
             if !item.photo.isVideo {
-                Button("🔍 Tìm ảnh tương tự", action: onSearchSimilar)
+                Button("Tìm ảnh tương tự", action: onSearchSimilar)
             }
-            Button("❤️ Thêm / Bỏ khỏi QuaTangEm", action: onToggleCurated)
+            Button("Thêm / Bỏ khỏi Chọn ảnh & Video", action: onTogglePicked)
         }
     }
 
     private func shortCategoryLabel(for category: JunkCategory) -> String {
         switch category {
-        case .screenshot: return "Screenshot"
+        case .screenshot: return "Chụp màn hình"
         case .blurryOrLowQuality: return "Mờ / Thấp"
         case .largeVideo: return "Video nặng"
-        }
-    }
-
-    private func categoryColor(for category: JunkCategory) -> Color {
-        switch category {
-        case .screenshot: return .orange
-        case .blurryOrLowQuality: return .gray
-        case .largeVideo: return .purple
         }
     }
 }

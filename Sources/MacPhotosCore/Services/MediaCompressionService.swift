@@ -825,7 +825,7 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
 
     private static func makeTempURL(ext: String) -> URL {
         FileManager.default.temporaryDirectory
-            .appendingPathComponent("nuoiem-compress-\(UUID().uuidString)")
+            .appendingPathComponent("macphotosclean-compress-\(UUID().uuidString)")
             .appendingPathExtension(ext)
     }
 

@@ -1,6 +1,6 @@
 import SwiftUI
 @preconcurrency import AppKit
-import NuoiEmCore
+import MacPhotosCore
 
 public struct SimilarPickerView: View {
     @Bindable public var viewModel: AppViewModel
@@ -42,13 +42,13 @@ public struct SimilarPickerView: View {
         }
         .alert("Dọn nhanh tất cả nhóm ảnh tương tự", isPresented: $showQuickCleanConfirm) {
             Button("Hủy", role: .cancel) {}
-            Button("Giữ đẹp nhất & Xóa phần còn lại", role: .destructive) {
+            Button("Giữ đề xuất & Xóa phần còn lại", role: .destructive) {
                 Task { await viewModel.quickCleanAllGroups() }
             }
         } message: {
             let summary = viewModel.quickCleanAllSummary
             Text(
-                "Tự động giữ lại \(summary.keepCount) ảnh \"Đề xuất đẹp nhất\" (mỗi nhóm 1 ảnh) và chuyển \(summary.deleteCount) ảnh tương tự còn lại (ước tính \(Formatters.fileSize(summary.freedBytes))) vào \"Đã xóa gần đây\" trong Apple Photos?"
+                "Tự động giữ lại \(summary.keepCount) ảnh đề xuất (mỗi nhóm 1 ảnh) và chuyển \(summary.deleteCount) ảnh tương tự còn lại (ước tính \(Formatters.fileSize(summary.freedBytes))) vào \"Đã xóa gần đây\" trong Apple Photos?"
             )
         }
         .alert("Xác nhận xóa hàng loạt ảnh trùng", isPresented: $showBulkDeleteConfirm) {
@@ -59,101 +59,69 @@ public struct SimilarPickerView: View {
         } message: {
             let summary = viewModel.allGroupsSelectionSummary
             Text(
-                "Giữ an toàn \(summary.keptCount) ảnh bạn đang chọn GIỮ và chuyển \(summary.deleteCount) ảnh trùng đã đánh dấu (ước tính giải phóng ~\(Formatters.fileSize(summary.freedBytes))) vào \"Đã xóa gần đây\" trong Apple Photos? Bạn vẫn có thể khôi phục trong 30 ngày."
+                "Giữ an toàn \(summary.keptCount) ảnh đang chọn giữ và chuyển \(summary.deleteCount) ảnh trùng đã đánh dấu (ước tính giải phóng ~\(Formatters.fileSize(summary.freedBytes))) vào \"Đã xóa gần đây\" trong Apple Photos? Bạn vẫn có thể khôi phục trong 30 ngày."
             )
         }
         .onAppear {
             installKeyMonitor()
+            let warmIDs = Array(viewModel.filteredSimilarGroups.prefix(15).flatMap { $0.items.map(\.id) }.prefix(80))
+            viewModel.prefetchThumbnails(assetIDs: warmIDs)
         }
         .onDisappear {
             removeKeyMonitor()
         }
     }
 
-    // MARK: - Top Mode Switcher, Filter Pills, Global Deselect & Criteria Popover
+    // MARK: - Top Mode Switcher, Filter Pills, Global Controls & Criteria Popover
 
     private var modeAndFilterBar: some View {
         HStack(spacing: 10) {
-            Picker("Chế độ xem nhóm tương tự", selection: $viewModel.similarViewMode) {
+            Picker("Chế độ xem", selection: $viewModel.similarViewMode) {
                 ForEach(SimilarViewMode.allCases) { mode in
                     Text(mode.rawValue).tag(mode)
                 }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 225)
+            .frame(width: 220)
 
             if viewModel.similarViewMode == .allGroups {
                 Divider()
-                    .frame(height: 18)
+                    .frame(height: 16)
 
                 HStack(spacing: 6) {
                     ForEach(SimilarGroupFilter.allCases) { filter in
-                        let isSelected = viewModel.similarGroupFilter == filter
-                        let count = viewModel.similarGroupCount(for: filter)
-
-                        Button {
+                        QuietFilterChip(
+                            title: filter.rawValue,
+                            count: viewModel.similarGroupCount(for: filter),
+                            isSelected: viewModel.similarGroupFilter == filter
+                        ) {
                             viewModel.similarGroupFilter = filter
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(filter.rawValue)
-                                    .font(.caption.weight(isSelected ? .semibold : .regular))
-                                Text("\(count)")
-                                    .font(.caption2.bold().monospacedDigit())
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(
-                                        isSelected ? Color.white.opacity(0.24) : Color.secondary.opacity(0.16),
-                                        in: Capsule()
-                                    )
-                            }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(
-                                isSelected ? Color.accentColor : Color(nsColor: .controlBackgroundColor),
-                                in: Capsule()
-                            )
-                            .foregroundStyle(isSelected ? .white : .primary)
-                            .overlay(
-                                Capsule()
-                                    .stroke(isSelected ? Color.clear : Color.secondary.opacity(0.22), lineWidth: 1)
-                            )
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
 
             Spacer()
 
-            // Hướng B Global Deselect / Reset controls
             if viewModel.similarViewMode == .allGroups {
-                Button {
+                Button("Giữ tất cả (Bỏ xóa)") {
                     viewModel.keepAllAcrossAllGroups()
-                } label: {
-                    Label("Giữ tất cả (Bỏ xóa)", systemImage: "checkmark.shield")
-                        .font(.caption.weight(.medium))
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(viewModel.isPerformingAction)
 
-                Button {
+                Button("Tự chọn lại đề xuất") {
                     viewModel.resetAllGroupsToRecommended()
-                } label: {
-                    Label("Tự chọn lại đề xuất", systemImage: "sparkles")
-                        .font(.caption.weight(.medium))
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(viewModel.isPerformingAction)
             }
 
-            Button {
+            Button("Tiêu chí chọn ảnh?") {
                 showCriteriaPopover.toggle()
-            } label: {
-                Label("Tiêu chí chọn ảnh?", systemImage: "info.circle")
-                    .font(.caption)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -161,9 +129,9 @@ public struct SimilarPickerView: View {
                 ScoringCriteriaPopover()
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 9)
-        .background(.background)
+        .padding(.horizontal, DesignTokens.barHorizontalPadding)
+        .padding(.vertical, DesignTokens.barVerticalPadding)
+        .background(DesignTokens.panelBackground.opacity(0.6))
     }
 
     // MARK: - Multi-Group Mode ("Toàn bộ nhóm" — Virtualized Fixed-Height Horizontal Strips)
@@ -178,9 +146,6 @@ public struct SimilarPickerView: View {
             if displayedGroups.isEmpty {
                 VStack(spacing: 10) {
                     Spacer()
-                    Image(systemName: "line.3.horizontal.decrease.circle")
-                        .font(.system(size: 38))
-                        .foregroundStyle(.secondary)
                     Text("Không có nhóm nào khớp bộ lọc \"\(viewModel.similarGroupFilter.rawValue)\"")
                         .font(.headline)
                     Button("Xem tất cả \(viewModel.similarGroups.count) nhóm") {
@@ -190,19 +155,20 @@ public struct SimilarPickerView: View {
                     Spacer()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(DesignTokens.canvasBackground)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 14) {
+                    LazyVStack(spacing: 0) {
                         ForEach(displayedGroups) { group in
-                            multiGroupRowCard(
+                            multiGroupRow(
                                 group: group,
                                 displayNumber: indexByGroupID[group.id] ?? 1
                             )
+                            Divider()
                         }
                     }
-                    .padding(14)
                 }
-                .background(Color(nsColor: .windowBackgroundColor))
+                .background(DesignTokens.canvasBackground)
             }
 
             Divider()
@@ -211,111 +177,92 @@ public struct SimilarPickerView: View {
     }
 
     @ViewBuilder
-    private func multiGroupRowCard(group: SimilarGroup, displayNumber: Int) -> some View {
+    private func multiGroupRow(group: SimilarGroup, displayNumber: Int) -> some View {
         let kept = viewModel.keptIDs(for: group)
         let deleteCount = max(0, group.items.count - kept.count)
-        let allKeptCurated = viewModel.areAllKeptInCurated(for: group)
+        let allKeptPicked = viewModel.areAllKeptInCurated(for: group)
         let allKeptInGroup = kept.count >= group.items.count
 
         VStack(alignment: .leading, spacing: 10) {
-            // Group Header with Hướng B per-group controls
             HStack(spacing: 8) {
                 Text("Nhóm #\(displayNumber)")
-                    .font(.callout.bold().monospacedDigit())
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Color.accentColor.opacity(0.14), in: Capsule())
-                    .foregroundStyle(Color.accentColor)
+                    .font(.callout.weight(.semibold))
+                    .tabularDigits()
 
-                Label(
-                    Formatters.dateTime(group.captureDate ?? group.items.first?.creationDate),
-                    systemImage: "calendar.badge.clock"
-                )
-                .font(.caption.weight(.medium))
+                Text("·")
+                    .foregroundStyle(.tertiary)
+
+                Text(Formatters.dateTime(group.captureDate ?? group.items.first?.creationDate))
+                    .font(.caption)
+                    .tabularDigits()
+                    .foregroundStyle(.secondary)
 
                 Text("· \(group.items.count) ảnh")
                     .font(.caption)
+                    .tabularDigits()
                     .foregroundStyle(.secondary)
 
                 HStack(spacing: 4) {
                     Text("Giữ \(kept.count)")
-                        .foregroundStyle(.green)
+                        .foregroundStyle(DesignTokens.keep)
                     Text("·")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.tertiary)
                     Text("Xóa \(deleteCount)")
-                        .foregroundStyle(deleteCount > 0 ? .red : .secondary)
+                        .foregroundStyle(deleteCount > 0 ? DesignTokens.destructive : .secondary)
                 }
-                .font(.caption.bold().monospacedDigit())
+                .font(.caption.weight(.medium))
+                .tabularDigits()
                 .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Color.secondary.opacity(0.1), in: Capsule())
+                .padding(.vertical, 2)
+                .background(DesignTokens.mutedTagBackground, in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
 
                 Spacer()
 
-                Button {
+                Button("Giữ cả nhóm") {
                     viewModel.keepAllInGroup(group)
-                } label: {
-                    Text("Giữ cả nhóm")
-                        .font(.caption.weight(.medium))
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(allKeptInGroup || viewModel.isPerformingAction)
 
-                Button {
+                Button("Chỉ giữ đẹp nhất") {
                     viewModel.resetGroupToRecommended(group)
-                } label: {
-                    Text("Chỉ giữ đẹp nhất")
-                        .font(.caption.weight(.medium))
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(viewModel.isPerformingAction)
 
-                Button {
+                Button("Mở 1 nhóm") {
                     viewModel.openGroupInFocusMode(group)
-                } label: {
-                    Label("Mở 1 nhóm", systemImage: "arrow.up.left.and.arrow.down.right")
-                        .font(.caption.weight(.medium))
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
 
-                Button {
+                Button(allKeptPicked ? "Đã lưu chọn" : "Lưu ảnh giữ") {
                     Task { await viewModel.toggleCuratedForKept(in: group) }
-                } label: {
-                    Label(
-                        allKeptCurated ? "Đã lưu" : "❤️ Lưu ảnh giữ",
-                        systemImage: allKeptCurated ? "heart.fill" : "heart"
-                    )
-                    .font(.caption.weight(.medium))
                 }
                 .buttonStyle(.bordered)
-                .tint(.pink)
                 .controlSize(.small)
                 .disabled(kept.isEmpty || viewModel.isPerformingAction)
 
-                Button {
+                Button("Chốt nhóm này") {
                     Task { await viewModel.commitGroup(group) }
-                } label: {
-                    Label("Chốt nhóm này", systemImage: "checkmark.circle.fill")
-                        .font(.caption.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(deleteCount > 0 ? .green : .accentColor)
+                .tint(deleteCount > 0 ? DesignTokens.keep : DesignTokens.accent)
                 .controlSize(.small)
                 .disabled(viewModel.isPerformingAction)
             }
 
-            // Fixed-height horizontal LazyHStack so outer LazyVStack truly virtualizes visible rows!
+            // Fixed-height horizontal LazyHStack inside outer LazyVStack (zero nested grids!)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 10) {
+                LazyHStack(spacing: DesignTokens.gridSpacing) {
                     ForEach(group.items) { item in
                         SimilarPhotoTileView(
                             item: item,
                             isKept: kept.contains(item.id),
                             isRecommended: item.id == group.recommendedKeepID,
-                            inCurated: viewModel.isInCurated(item.id),
+                            inPicked: viewModel.isInCurated(item.id),
                             viewModel: viewModel,
                             onTap: { shiftPressed in
                                 viewModel.handleSimilarTileClick(
@@ -327,8 +274,8 @@ public struct SimilarPickerView: View {
                             onDoubleTap: {
                                 viewModel.previewPhoto = item
                             },
-                            onToggleCurated: {
-                                Task { await viewModel.toggleCurated(photoID: item.id) }
+                            onTogglePicked: {
+                                viewModel.toggleStoryPick(photoID: item.id)
                             },
                             onSearchSimilar: {
                                 Task { await viewModel.searchSimilar(toAssetID: item.id) }
@@ -339,16 +286,11 @@ public struct SimilarPickerView: View {
                         )
                     }
                 }
-                .padding(.vertical, 2)
             }
-            .frame(height: 225)
+            .frame(height: 222)
         }
-        .padding(12)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.65), in: RoundedRectangle(cornerRadius: 11))
-        .overlay(
-            RoundedRectangle(cornerRadius: 11)
-                .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
-        )
+        .padding(.horizontal, DesignTokens.barHorizontalPadding)
+        .padding(.vertical, 12)
     }
 
     // MARK: - Sticky Bottom Bulk Action Bar ("Toàn bộ nhóm")
@@ -358,51 +300,44 @@ public struct SimilarPickerView: View {
 
         return HStack(spacing: 12) {
             HStack(spacing: 8) {
-                Label("Đang giữ: \(summary.keptCount) ảnh", systemImage: "checkmark.circle.fill")
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(.green)
+                Text("Đang giữ: \(summary.keptCount) ảnh")
+                    .font(.callout.weight(.medium))
+                    .tabularDigits()
+                    .foregroundStyle(DesignTokens.keep)
 
                 Text("·")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.tertiary)
 
-                Label("Đánh dấu xóa: \(summary.deleteCount) ảnh", systemImage: "trash.fill")
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(summary.deleteCount > 0 ? .red : .secondary)
+                Text("Đánh dấu xóa: \(summary.deleteCount) ảnh")
+                    .font(.callout.weight(.medium))
+                    .tabularDigits()
+                    .foregroundStyle(summary.deleteCount > 0 ? DesignTokens.destructive : .secondary)
 
                 if summary.freedBytes > 0 {
-                    Text("(ước tính giải phóng ~\(Formatters.fileSize(summary.freedBytes)))")
-                        .font(.callout.monospacedDigit())
+                    Text("(ước tính giảm ~\(Formatters.fileSize(summary.freedBytes)))")
+                        .font(.callout)
+                        .tabularDigits()
                         .foregroundStyle(.secondary)
                 }
             }
 
             Spacer()
 
-            Button {
+            Button("Thêm tất cả ảnh giữ vào Chọn ảnh") {
                 Task { await viewModel.addAllKeptPhotosToCurated() }
-            } label: {
-                Label("❤️ Thêm tất cả ảnh giữ vào QuaTangEm", systemImage: "heart.fill")
-                    .font(.callout.weight(.medium))
             }
             .buttonStyle(.bordered)
-            .tint(.pink)
             .disabled(summary.keptCount == 0 || viewModel.isPerformingAction)
 
-            Button {
+            Button("Xóa tất cả \(summary.deleteCount) ảnh trùng đã đánh dấu") {
                 showBulkDeleteConfirm = true
-            } label: {
-                Label(
-                    "Xóa tất cả \(summary.deleteCount) ảnh trùng đã đánh dấu",
-                    systemImage: "trash.fill"
-                )
-                .font(.callout.weight(.bold))
             }
             .buttonStyle(.borderedProminent)
-            .tint(.red)
-            .controlSize(.large)
+            .tint(DesignTokens.destructive)
+            .controlSize(.regular)
             .disabled(summary.deleteCount == 0 || viewModel.isPerformingAction)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 10)
         .background(.bar)
     }
@@ -427,14 +362,16 @@ public struct SimilarPickerView: View {
                         Image(systemName: "chevron.left")
                     }
                     .buttonStyle(.bordered)
+                    .controlSize(.small)
                     .disabled(viewModel.similarGroups.count <= 1 || viewModel.isPerformingAction)
-                    .help("Nhóm trước (←)")
+                    .help("Nhóm trước")
 
                     Text("Nhóm \(viewModel.currentGroupIndex + 1) / \(viewModel.similarGroups.count)")
-                        .font(.headline.monospacedDigit())
+                        .font(.callout.weight(.semibold))
+                        .tabularDigits()
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                        .padding(.vertical, 3)
+                        .background(DesignTokens.mutedTagBackground, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius))
 
                     Button {
                         viewModel.nextGroup()
@@ -442,21 +379,19 @@ public struct SimilarPickerView: View {
                         Image(systemName: "chevron.right")
                     }
                     .buttonStyle(.bordered)
+                    .controlSize(.small)
                     .disabled(viewModel.similarGroups.count <= 1 || viewModel.isPerformingAction)
-                    .help("Nhóm sau (→)")
+                    .help("Nhóm sau")
                 }
 
                 Divider()
-                    .frame(height: 18)
+                    .frame(height: 16)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 8) {
-                        Label(
-                            Formatters.dateTime(group.captureDate ?? group.items.first?.creationDate),
-                            systemImage: "calendar.badge.clock"
-                        )
-                        .font(.callout.weight(.medium))
-
+                    HStack(spacing: 6) {
+                        Text(Formatters.dateTime(group.captureDate ?? group.items.first?.creationDate))
+                            .font(.callout.weight(.medium))
+                            .tabularDigits()
                         Text("· \(group.items.count) ảnh tương tự")
                             .font(.callout)
                             .foregroundStyle(.secondary)
@@ -464,16 +399,17 @@ public struct SimilarPickerView: View {
 
                     HStack(spacing: 8) {
                         Text("Giữ \(kept.count)")
-                            .font(.caption.bold())
-                            .foregroundStyle(.green)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(DesignTokens.keep)
                         Text("·")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.tertiary)
                         Text("Sẽ xóa \(deleteCount)")
-                            .font(.caption.bold())
-                            .foregroundStyle(deleteCount > 0 ? .red : .secondary)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(deleteCount > 0 ? DesignTokens.destructive : .secondary)
                         if viewModel.resolvedGroupsCount > 0 {
                             Text("· Đã xử lý \(viewModel.resolvedGroupsCount)/\(totalDenominator) nhóm")
                                 .font(.caption)
+                                .tabularDigits()
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -487,14 +423,10 @@ public struct SimilarPickerView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
 
-                Button {
+                Button("Dọn nhanh tất cả nhóm") {
                     showQuickCleanConfirm = true
-                } label: {
-                    Label("Dọn nhanh tất cả nhóm", systemImage: "bolt.fill")
-                        .font(.caption.weight(.medium))
                 }
                 .buttonStyle(.bordered)
-                .tint(.orange)
                 .controlSize(.small)
                 .disabled(viewModel.similarGroups.isEmpty || viewModel.isPerformingAction)
             }
@@ -502,13 +434,13 @@ public struct SimilarPickerView: View {
             HStack(spacing: 14) {
                 ProgressView(value: progressFraction)
                     .progressViewStyle(.linear)
-                    .tint(.green)
-                    .frame(maxWidth: 240)
+                    .tint(DesignTokens.keep)
+                    .frame(maxWidth: 220)
 
                 HStack(spacing: 10) {
                     shortcutHint(key: "1–9", label: "Giữ/Xóa")
                     shortcutHint(key: "Enter", label: "Chốt nhóm")
-                    shortcutHint(key: "H", label: "❤️ QuaTangEm")
+                    shortcutHint(key: "H", label: "Lưu chọn")
                     shortcutHint(key: "←/→", label: "Bỏ qua")
                     shortcutHint(key: "Space", label: "Xem lớn")
                 }
@@ -516,18 +448,18 @@ public struct SimilarPickerView: View {
                 Spacer()
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(.background)
+        .padding(.horizontal, DesignTokens.barHorizontalPadding)
+        .padding(.vertical, 9)
+        .background(DesignTokens.panelBackground.opacity(0.4))
     }
 
     private func shortcutHint(key: String, label: String) -> some View {
         HStack(spacing: 4) {
             Text(key)
-                .font(.caption2.bold().monospaced())
+                .font(.caption2.weight(.semibold).monospaced())
                 .padding(.horizontal, 5)
-                .padding(.vertical, 2)
-                .background(Color.secondary.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
+                .padding(.vertical, 1)
+                .background(DesignTokens.mutedTagBackground, in: RoundedRectangle(cornerRadius: 4))
             Text(label)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
@@ -540,7 +472,7 @@ public struct SimilarPickerView: View {
     private func focusMainStage(_ group: SimilarGroup) -> some View {
         GeometryReader { geo in
             if group.items.count <= 4 {
-                HStack(spacing: 14) {
+                HStack(spacing: 12) {
                     ForEach(Array(group.items.enumerated()), id: \.element.id) { index, item in
                         similarPhotoCard(
                             item: item,
@@ -554,7 +486,7 @@ public struct SimilarPickerView: View {
                 .padding(14)
             } else {
                 ScrollView(.horizontal, showsIndicators: true) {
-                    HStack(spacing: 14) {
+                    HStack(spacing: 12) {
                         ForEach(Array(group.items.enumerated()), id: \.element.id) { index, item in
                             similarPhotoCard(
                                 item: item,
@@ -569,7 +501,7 @@ public struct SimilarPickerView: View {
                 }
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(DesignTokens.canvasBackground)
     }
 
     @ViewBuilder
@@ -581,9 +513,10 @@ public struct SimilarPickerView: View {
     ) -> some View {
         let isKept = viewModel.isKept(item.id, in: group)
         let isRecommended = item.id == group.recommendedKeepID
-        let inCurated = viewModel.isInCurated(item.id)
+        let inPicked = viewModel.isInCurated(item.id)
         let isHighlighted = viewModel.highlightedPhotoIndex == index
         let tags = Array((item.scoreBreakdown?.summaryTags ?? []).prefix(3))
+        let scorePercent = Int((min(max(item.qualityScore, 0), 1) * 100).rounded())
 
         VStack(spacing: 0) {
             ZStack {
@@ -598,35 +531,43 @@ public struct SimilarPickerView: View {
                 .opacity(isKept ? 1.0 : 0.42)
 
                 if !isKept {
-                    Color.red.opacity(0.10)
+                    DesignTokens.destructive.opacity(0.10)
                         .allowsHitTesting(false)
                 }
 
                 VStack {
                     HStack(alignment: .top, spacing: 6) {
                         Text("\(index + 1)")
-                            .font(.callout.bold().monospacedDigit())
-                            .frame(width: 26, height: 26)
+                            .font(.caption.bold())
+                            .tabularDigits()
+                            .frame(width: 24, height: 24)
                             .background(
-                                isKept ? Color.green : Color.black.opacity(0.75),
+                                isKept ? DesignTokens.keep : Color.black.opacity(0.75),
                                 in: Circle()
                             )
                             .foregroundStyle(.white)
 
-                        Label(
-                            isKept ? "GIỮ" : "Sẽ xóa",
-                            systemImage: isKept ? "checkmark.circle.fill" : "trash.fill"
-                        )
-                        .font(.caption.bold())
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(isKept ? Color.green : Color.red, in: Capsule())
-                        .foregroundStyle(.white)
+                        Text(isKept ? "Giữ" : "Sẽ xóa")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                isKept ? DesignTokens.keep : DesignTokens.destructive,
+                                in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius)
+                            )
+                            .foregroundStyle(.white)
 
                         Spacer()
 
                         HStack(spacing: 5) {
-                            qualityBadge(for: item)
+                            Text("\(scorePercent)đ")
+                                .font(.caption2.weight(.semibold))
+                                .tabularDigits()
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
+                                .foregroundStyle(.white)
+
                             ScoreInfoButton(photo: item, isRecommended: isRecommended)
                         }
                     }
@@ -636,46 +577,37 @@ public struct SimilarPickerView: View {
 
                     HStack(alignment: .bottom, spacing: 8) {
                         if isRecommended {
-                            Text("⭐ Đề xuất đẹp nhất")
-                                .font(.caption.bold())
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(Color.amberBadge, in: Capsule())
-                                .foregroundStyle(.black)
+                            Text("Đề xuất")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(DesignTokens.warning, in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
+                                .foregroundStyle(.white)
                         }
 
                         Spacer()
 
                         Button {
-                            Task { await viewModel.toggleCurated(photoID: item.id) }
+                            viewModel.toggleStoryPick(photoID: item.id)
                         } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: inCurated ? "heart.fill" : "heart")
-                                    .font(.caption.bold())
-                                Text("QuaTangEm")
-                                    .font(.caption2.bold())
-                            }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 6)
-                            .background(
-                                inCurated ? Color.pink : Color.black.opacity(0.68),
-                                in: Capsule()
-                            )
-                            .foregroundStyle(.white)
-                            .overlay(
-                                Capsule()
-                                    .stroke(Color.white.opacity(0.25), lineWidth: 1)
-                            )
+                            Image(systemName: inPicked ? "heart.fill" : "heart")
+                                .font(.caption.weight(.semibold))
+                                .padding(7)
+                                .background(
+                                    inPicked ? DesignTokens.favorite : Color.black.opacity(0.68),
+                                    in: Circle()
+                                )
+                                .foregroundStyle(.white)
                         }
                         .buttonStyle(.plain)
-                        .help(inCurated ? "Bỏ ảnh này khỏi album QuaTangEm" : "Thêm ảnh này vào album QuaTangEm")
+                        .help(inPicked ? "Bỏ khỏi Chọn ảnh & Video" : "Thêm vào Chọn ảnh & Video")
 
                         Button {
                             viewModel.highlightedPhotoIndex = index
                             viewModel.previewComparisonGroup = group
                         } label: {
                             Image(systemName: "magnifyingglass")
-                                .font(.caption.bold())
+                                .font(.caption.weight(.semibold))
                                 .padding(7)
                                 .background(.black.opacity(0.72), in: Circle())
                                 .foregroundStyle(.white)
@@ -695,9 +627,9 @@ public struct SimilarPickerView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 if !tags.isEmpty {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         ForEach(tags, id: \.self) { tag in
-                            SummaryTagPill(tag: tag)
+                            QuietTagPill(tag)
                         }
                         Spacer(minLength: 0)
                     }
@@ -707,26 +639,29 @@ public struct SimilarPickerView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text("\(item.pixelWidth) × \(item.pixelHeight)")
-                                .font(.caption.bold().monospacedDigit())
+                                .font(.caption.weight(.medium))
+                                .tabularDigits()
                             Text("·")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.tertiary)
                             Text(Formatters.fileSize(item.estimatedFileSize))
-                                .font(.caption.monospacedDigit())
+                                .font(.caption)
+                                .tabularDigits()
                                 .foregroundStyle(.secondary)
                         }
                         HStack(spacing: 8) {
                             Text(Formatters.timeOnly(item.creationDate))
-                                .font(.caption2.monospacedDigit())
+                                .font(.caption2)
+                                .tabularDigits()
                                 .foregroundStyle(.secondary)
                             if item.hasFaces {
-                                Label("Khuôn mặt", systemImage: "face.smiling")
+                                Text("Khuôn mặt")
                                     .font(.caption2)
-                                    .foregroundStyle(.blue)
+                                    .foregroundStyle(.secondary)
                             }
                             if item.isFavorite {
-                                Label("Yêu thích", systemImage: "star.fill")
+                                Text("Yêu thích")
                                     .font(.caption2)
-                                    .foregroundStyle(.yellow)
+                                    .foregroundStyle(DesignTokens.warning)
                             }
                         }
                     }
@@ -739,8 +674,8 @@ public struct SimilarPickerView: View {
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(Color(nsColor: .controlBackgroundColor))
+            .padding(.vertical, 8)
+            .background(DesignTokens.panelBackground)
             .contentShape(Rectangle())
             .onTapGesture {
                 let shiftPressed = NSEvent.modifierFlags.contains(.shift)
@@ -748,18 +683,18 @@ public struct SimilarPickerView: View {
             }
         }
         .frame(height: cardHeight)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.cardRadius))
         .overlay(
-            RoundedRectangle(cornerRadius: 12)
+            RoundedRectangle(cornerRadius: DesignTokens.cardRadius)
                 .stroke(
-                    isKept ? Color.green : Color.red.opacity(0.65),
-                    lineWidth: isKept ? 3.5 : 2
+                    isKept ? DesignTokens.keep : DesignTokens.destructive.opacity(0.65),
+                    lineWidth: isKept ? 2.5 : 1.5
                 )
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 14)
+            RoundedRectangle(cornerRadius: DesignTokens.cardRadius + 2)
                 .stroke(
-                    isHighlighted ? Color.accentColor.opacity(0.7) : Color.clear,
+                    isHighlighted ? DesignTokens.accent.opacity(0.65) : Color.clear,
                     lineWidth: 1.5
                 )
                 .padding(-3)
@@ -767,31 +702,17 @@ public struct SimilarPickerView: View {
         .contextMenu {
             Button("Xem lớn") { viewModel.previewPhoto = item }
             if !item.isVideo {
-                Button("🔍 Tìm ảnh tương tự") {
+                Button("Tìm ảnh tương tự") {
                     Task { await viewModel.searchSimilar(toAssetID: item.id) }
                 }
             }
-            Button("❤️ Thêm / Bỏ khỏi QuaTangEm") {
-                Task { await viewModel.toggleCurated(photoID: item.id) }
+            Button(inPicked ? "Bỏ khỏi Chọn ảnh & Video" : "Thêm vào Chọn ảnh & Video") {
+                viewModel.toggleStoryPick(photoID: item.id)
             }
-            Button("🗜 Đưa sang Nén & Tiết kiệm") {
+            Button("Đưa sang Nén & Tiết kiệm") {
                 viewModel.sendToCompression(assetIDs: [item.id])
             }
         }
-    }
-
-    private func qualityBadge(for item: PhotoItem) -> some View {
-        let scorePercent = Int((min(max(item.qualityScore, 0), 1) * 100).rounded())
-        return HStack(spacing: 4) {
-            Image(systemName: "sparkles")
-                .font(.caption2)
-            Text("\(scorePercent) điểm")
-                .font(.caption2.bold().monospacedDigit())
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(.black.opacity(0.72), in: Capsule())
-        .foregroundStyle(.white)
     }
 
     // MARK: - Focus Mode Bottom Action Bar
@@ -800,45 +721,32 @@ public struct SimilarPickerView: View {
     private func focusBottomActionBar(_ group: SimilarGroup) -> some View {
         let kept = viewModel.keptIDs(for: group)
         let deleteCount = max(0, group.items.count - kept.count)
-        let allKeptCurated = viewModel.areAllKeptInCurated(for: group)
+        let allKeptPicked = viewModel.areAllKeptInCurated(for: group)
 
-        HStack(spacing: 12) {
-            Button {
+        HStack(spacing: 10) {
+            Button("Nhóm trước (←)") {
                 viewModel.previousGroup()
-            } label: {
-                Label("Nhóm trước (←)", systemImage: "arrow.left")
             }
             .buttonStyle(.bordered)
             .disabled(viewModel.similarGroups.count <= 1 || viewModel.isPerformingAction)
 
-            Button {
+            Button("Bỏ qua (→)") {
                 viewModel.nextGroup()
-            } label: {
-                Label("Bỏ qua (→)", systemImage: "arrow.right")
             }
             .buttonStyle(.bordered)
             .disabled(viewModel.similarGroups.count <= 1 || viewModel.isPerformingAction)
 
-            Button {
+            Button("Xem lớn (Space)") {
                 viewModel.openQuickLookForHighlightedPhoto()
-            } label: {
-                Label("Xem lớn (Space)", systemImage: "eye")
             }
             .buttonStyle(.bordered)
 
             Spacer()
 
-            Button {
+            Button(allKeptPicked ? "Đã lưu chọn (H)" : "Lưu ảnh giữ (H)") {
                 Task { await viewModel.toggleCuratedForCurrentGroupKept() }
-            } label: {
-                Label(
-                    allKeptCurated ? "Đã lưu vào QuaTangEm (H)" : "❤️ Thêm ảnh giữ vào QuaTangEm (H)",
-                    systemImage: allKeptCurated ? "heart.fill" : "heart"
-                )
-                .font(.callout.weight(.semibold))
             }
             .buttonStyle(.bordered)
-            .tint(.pink)
             .disabled(kept.isEmpty || viewModel.isPerformingAction)
 
             Button {
@@ -846,22 +754,22 @@ public struct SimilarPickerView: View {
             } label: {
                 let title: String = {
                     if deleteCount == 0 {
-                        return "Chốt nhóm này · Giữ tất cả (Enter)"
+                        return "Chốt nhóm · Giữ tất cả (Enter)"
                     } else if kept.isEmpty {
-                        return "Chốt nhóm này · Xóa cả \(deleteCount) ảnh (Enter)"
+                        return "Chốt nhóm · Xóa \(deleteCount) ảnh (Enter)"
                     } else {
-                        return "Chốt nhóm này · Giữ \(kept.count), Xóa \(deleteCount) (Enter)"
+                        return "Chốt nhóm · Giữ \(kept.count), Xóa \(deleteCount) (Enter)"
                     }
                 }()
-                Label(title, systemImage: "checkmark.circle.fill")
-                    .font(.callout.weight(.bold))
+                Text(title)
+                    .font(.callout.weight(.semibold))
             }
             .buttonStyle(.borderedProminent)
-            .tint(deleteCount > 0 ? .green : .accentColor)
-            .controlSize(.large)
+            .tint(deleteCount > 0 ? DesignTokens.keep : DesignTokens.accent)
+            .controlSize(.regular)
             .disabled(viewModel.isPerformingAction)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 10)
         .background(.bar)
     }
@@ -869,19 +777,16 @@ public struct SimilarPickerView: View {
     // MARK: - Empty & Done States
 
     private var emptyBeforeScan: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 12) {
             Spacer()
-            Image(systemName: "square.stack.3d.up.fill")
-                .font(.system(size: 48))
-                .foregroundStyle(.secondary)
-            Text("Chọn ảnh tương tự siêu tốc")
+            Text("Chọn ảnh tương tự nhanh")
                 .font(.title3.weight(.semibold))
-            Text("Quét thư viện để tự động gom nhóm các ảnh chụp liên tiếp hoặc giống nhau, phân tích khuôn mặt & độ mở mắt, rồi chọn hàng loạt trên toàn bộ nhóm hoặc duyệt từng nhóm bằng bàn phím.")
+            Text("Quét thư viện để tự động gom nhóm ảnh chụp liên tiếp hoặc giống nhau, phân tích độ nét khuôn mặt & độ mở mắt, rồi chọn hàng loạt hoặc duyệt từng nhóm bằng bàn phím.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 500)
-            Button("Quét ngay") {
+            Button("Quét") {
                 viewModel.startScan()
             }
             .buttonStyle(.borderedProminent)
@@ -889,37 +794,31 @@ public struct SimilarPickerView: View {
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DesignTokens.canvasBackground)
     }
 
     private var allDoneState: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 12) {
             Spacer()
-            Image(systemName: "party.popper.fill")
-                .font(.system(size: 52))
-                .foregroundStyle(.green)
-            Text(viewModel.resolvedGroupsCount > 0 ? "Đã hoàn tất tất cả nhóm ảnh tương tự!" : "Không tìm thấy nhóm ảnh tương tự")
-                .font(.title2.weight(.bold))
+            Text(viewModel.resolvedGroupsCount > 0 ? "Đã hoàn tất tất cả nhóm ảnh tương tự" : "Không tìm thấy nhóm ảnh tương tự")
+                .font(.title3.weight(.semibold))
 
             if viewModel.deletedCountThisSession > 0 {
-                Text(
-                    "Phiên này đã dọn \(viewModel.deletedCountThisSession) ảnh · Tiết kiệm ~\(Formatters.fileSize(viewModel.freedBytesThisSession))."
-                )
-                .font(.callout)
-                .foregroundStyle(.secondary)
+                Text("Phiên này đã dọn \(viewModel.deletedCountThisSession) ảnh · Tiết kiệm ~\(Formatters.fileSize(viewModel.freedBytesThisSession)).")
+                    .font(.callout)
+                    .tabularDigits()
+                    .foregroundStyle(.secondary)
             } else {
-                Text("Bạn có thể thử chỉnh độ nhạy sang \"Rộng (cùng bối cảnh)\" hoặc bật \"Gom trùng khác ngày\" rồi quét lại.")
+                Text("Bạn có thể chỉnh độ giống sang Rộng hoặc bật Gom trùng khác ngày rồi quét lại.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
 
-            HStack(spacing: 12) {
-                Button {
-                    viewModel.selectedTab = .curated
-                } label: {
-                    Label("Mở Album QuaTangEm (\(viewModel.curatedAssetIDs.count))", systemImage: "heart.fill")
+            HStack(spacing: 10) {
+                Button("Mở Chọn ảnh & Video (\(viewModel.storyPickedPhotos.count))") {
+                    viewModel.selectedTab = .storyPicker
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.pink)
 
                 Button("Quét lại") {
                     viewModel.startScan()
@@ -930,6 +829,7 @@ public struct SimilarPickerView: View {
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DesignTokens.canvasBackground)
     }
 
     // MARK: - Keyboard Shortcut Monitor (Focus mode: 1-9, Enter, H, ←/→, Space)
@@ -951,7 +851,6 @@ public struct SimilarPickerView: View {
         }
     }
 
-    /// Returns `true` when the key event was handled and should be consumed.
     private func handleKeyEvent(_ event: NSEvent) -> Bool {
         guard viewModel.selectedTab == .similar else { return false }
         guard event.window?.isKeyWindow == true, NSApp.modalWindow == nil else { return false }
@@ -1019,17 +918,17 @@ public struct SimilarPickerView: View {
     }
 }
 
-// MARK: - Isolated Equatable Tile for Virtualized Multi-Group Strip (Anti-Lag: No shadow, No animation, 240x240)
+// MARK: - Isolated Equatable Tile for Virtualized Multi-Group Strip (Quiet, No shadow, No animation, 240x240)
 
 private struct SimilarPhotoTileView: View, Equatable {
     let item: PhotoItem
     let isKept: Bool
     let isRecommended: Bool
-    let inCurated: Bool
+    let inPicked: Bool
     let viewModel: AppViewModel
     let onTap: (Bool) -> Void
     let onDoubleTap: () -> Void
-    let onToggleCurated: () -> Void
+    let onTogglePicked: () -> Void
     let onSearchSimilar: () -> Void
     let onSendToCompression: () -> Void
 
@@ -1037,7 +936,7 @@ private struct SimilarPhotoTileView: View, Equatable {
         lhs.item == rhs.item
             && lhs.isKept == rhs.isKept
             && lhs.isRecommended == rhs.isRecommended
-            && lhs.inCurated == rhs.inCurated
+            && lhs.inPicked == rhs.inPicked
     }
 
     var body: some View {
@@ -1046,11 +945,11 @@ private struct SimilarPhotoTileView: View, Equatable {
 
         VStack(alignment: .leading, spacing: 0) {
             ZStack {
-                Color.black.opacity(0.88)
+                Color.black.opacity(0.9)
 
                 PhotoThumbnailView(
                     assetID: item.id,
-                    targetSize: CGSize(width: 240, height: 240),
+                    targetSize: DesignTokens.thumbnailTargetSize,
                     contentMode: .fill,
                     viewModel: viewModel
                 )
@@ -1059,30 +958,31 @@ private struct SimilarPhotoTileView: View, Equatable {
                 .opacity(isKept ? 1.0 : 0.42)
 
                 if !isKept {
-                    Color.red.opacity(0.12)
+                    DesignTokens.destructive.opacity(0.10)
                         .allowsHitTesting(false)
                 }
 
                 VStack {
                     HStack(alignment: .top, spacing: 4) {
-                        Label(
-                            isKept ? "GIỮ" : "Sẽ xóa",
-                            systemImage: isKept ? "checkmark.circle.fill" : "trash.fill"
-                        )
-                        .font(.caption2.bold())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(isKept ? Color.green : Color.red, in: Capsule())
-                        .foregroundStyle(.white)
+                        Text(isKept ? "Giữ" : "Sẽ xóa")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                isKept ? DesignTokens.keep : DesignTokens.destructive,
+                                in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius)
+                            )
+                            .foregroundStyle(.white)
 
                         Spacer()
 
                         HStack(spacing: 3) {
                             Text("\(scorePercent)đ")
-                                .font(.caption2.bold().monospacedDigit())
+                                .font(.caption2.weight(.semibold))
+                                .tabularDigits()
                                 .padding(.horizontal, 5)
-                                .padding(.vertical, 3)
-                                .background(.black.opacity(0.74), in: Capsule())
+                                .padding(.vertical, 2)
+                                .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
                                 .foregroundStyle(.white)
 
                             ScoreInfoButton(photo: item, isRecommended: isRecommended)
@@ -1094,28 +994,28 @@ private struct SimilarPhotoTileView: View, Equatable {
 
                     HStack(alignment: .bottom, spacing: 4) {
                         if isRecommended {
-                            Text("⭐ Đề xuất")
-                                .font(.caption2.bold())
+                            Text("Đề xuất")
+                                .font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 6)
-                                .padding(.vertical, 3)
-                                .background(Color.amberBadge, in: Capsule())
-                                .foregroundStyle(.black)
+                                .padding(.vertical, 2)
+                                .background(DesignTokens.warning, in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
+                                .foregroundStyle(.white)
                         }
 
                         Spacer()
 
-                        Button(action: onToggleCurated) {
-                            Image(systemName: inCurated ? "heart.fill" : "heart")
-                                .font(.caption2.bold())
+                        Button(action: onTogglePicked) {
+                            Image(systemName: inPicked ? "heart.fill" : "heart")
+                                .font(.caption2.weight(.semibold))
                                 .padding(5)
                                 .background(
-                                    inCurated ? Color.pink : Color.black.opacity(0.68),
+                                    inPicked ? DesignTokens.favorite : Color.black.opacity(0.62),
                                     in: Circle()
                                 )
                                 .foregroundStyle(.white)
                         }
                         .buttonStyle(.plain)
-                        .help(inCurated ? "Bỏ khỏi QuaTangEm" : "Thêm vào QuaTangEm")
+                        .help(inPicked ? "Bỏ khỏi Chọn ảnh & Video" : "Thêm vào Chọn ảnh & Video")
                     }
                     .padding(6)
                 }
@@ -1131,78 +1031,53 @@ private struct SimilarPhotoTileView: View, Equatable {
                 if !tags.isEmpty {
                     HStack(spacing: 3) {
                         ForEach(tags, id: \.self) { tag in
-                            SummaryTagPill(tag: tag)
+                            QuietTagPill(tag)
                         }
                     }
                 } else if item.scoreBreakdown?.hasClosedEyes == true {
-                    SummaryTagPill(tag: "⚠️ Nhắm mắt")
+                    QuietTagPill("Nhắm mắt")
                 }
 
                 HStack {
                     Text(Formatters.fileSize(item.estimatedFileSize))
-                        .font(.caption2.bold().monospacedDigit())
+                        .font(.caption2.weight(.medium))
+                        .tabularDigits()
                     Spacer()
                     if item.pixelWidth > 0 && item.pixelHeight > 0 {
                         Text("\(item.pixelWidth)×\(item.pixelHeight)")
-                            .font(.caption2.monospacedDigit())
+                            .font(.caption2)
+                            .tabularDigits()
                             .foregroundStyle(.secondary)
                     }
                 }
             }
             .padding(.horizontal, 7)
             .padding(.vertical, 5)
-            .frame(width: 185, height: 64, alignment: .topLeading)
-            .background(Color(nsColor: .controlBackgroundColor))
+            .frame(width: 185, height: 61, alignment: .topLeading)
+            .background(DesignTokens.panelBackground)
             .contentShape(Rectangle())
             .onTapGesture(count: 2, perform: onDoubleTap)
             .onTapGesture(count: 1) {
                 onTap(NSEvent.modifierFlags.contains(.shift))
             }
         }
-        .frame(width: 185, height: 219)
-        .clipShape(RoundedRectangle(cornerRadius: 9))
+        .frame(width: 185, height: 216)
+        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.cardRadius))
         .overlay(
-            RoundedRectangle(cornerRadius: 9)
+            RoundedRectangle(cornerRadius: DesignTokens.cardRadius)
                 .stroke(
-                    isKept ? Color.green : Color.red.opacity(0.65),
-                    lineWidth: isKept ? 3 : 1.75
+                    isKept ? DesignTokens.keep : DesignTokens.destructive.opacity(0.65),
+                    lineWidth: isKept ? 2.5 : 1.5
                 )
         )
         .contextMenu {
             Button("Xem lớn", action: onDoubleTap)
             if !item.isVideo {
-                Button("🔍 Tìm ảnh tương tự", action: onSearchSimilar)
+                Button("Tìm ảnh tương tự", action: onSearchSimilar)
             }
-            Button(inCurated ? "💔 Bỏ khỏi QuaTangEm" : "❤️ Thêm vào QuaTangEm", action: onToggleCurated)
-            Button("🗜 Đưa sang Nén & Tiết kiệm", action: onSendToCompression)
+            Button(inPicked ? "Bỏ khỏi Chọn ảnh & Video" : "Thêm vào Chọn ảnh & Video", action: onTogglePicked)
+            Button("Đưa sang Nén & Tiết kiệm", action: onSendToCompression)
         }
-    }
-}
-
-private struct SummaryTagPill: View {
-    let tag: String
-
-    var body: some View {
-        let isWarning = tag.contains("⚠️")
-            || tag.localizedCaseInsensitiveContains("nhắm mắt")
-            || tag.localizedCaseInsensitiveContains("mờ")
-            || tag.localizedCaseInsensitiveContains("thiếu sáng")
-            || tag.localizedCaseInsensitiveContains("cháy sáng")
-            || tag.localizedCaseInsensitiveContains("tối")
-
-        let isSevere = tag.localizedCaseInsensitiveContains("nhắm mắt")
-            || tag.localizedCaseInsensitiveContains("mờ mặt")
-
-        let fg: Color = isSevere ? .red : (isWarning ? .orange : .teal)
-        let bg: Color = isSevere ? Color.red.opacity(0.16) : (isWarning ? Color.orange.opacity(0.16) : Color.teal.opacity(0.14))
-
-        Text(tag)
-            .font(.caption2.weight(isWarning ? .bold : .medium))
-            .lineLimit(1)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 2)
-            .background(bg, in: Capsule())
-            .foregroundStyle(fg)
     }
 }
 
@@ -1218,10 +1093,10 @@ private struct ScoreInfoButton: View {
         Button {
             isPresented.toggle()
         } label: {
-            Image(systemName: "info.circle.fill")
-                .font(.caption2)
+            Image(systemName: "info.circle")
+                .font(.caption2.weight(.semibold))
                 .padding(4)
-                .background(.black.opacity(0.72), in: Circle())
+                .background(.black.opacity(0.68), in: Circle())
                 .foregroundStyle(.white)
         }
         .buttonStyle(.plain)
@@ -1246,70 +1121,67 @@ private struct PhotoScoreBreakdownPopover: View {
                     Text("Chi tiết điểm AI")
                         .font(.headline)
                     if isRecommended {
-                        Text("⭐ Được đề xuất là ảnh đẹp nhất nhóm")
+                        Text("Được đề xuất là ảnh đẹp nhất nhóm")
                             .font(.caption)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(DesignTokens.warning)
                     }
                 }
                 Spacer()
                 Text("\(totalScore)đ")
-                    .font(.title2.bold().monospacedDigit())
-                    .foregroundStyle(totalScore >= 70 ? .green : (totalScore >= 45 ? .orange : .red))
+                    .font(.title2.bold())
+                    .tabularDigits()
+                    .foregroundStyle(totalScore >= 70 ? DesignTokens.keep : (totalScore >= 45 ? DesignTokens.warning : DesignTokens.destructive))
             }
 
             Divider()
 
             if let b = breakdown {
                 VStack(alignment: .leading, spacing: 8) {
-                    metricRow(label: "Thẩm mỹ AI", value: b.aestheticNorm, tint: .purple)
+                    metricRow(label: "Thẩm mỹ AI", value: b.aestheticNorm, tint: DesignTokens.accent)
 
                     if let faceQ = b.faceQualityNorm {
                         metricRow(
                             label: "Chất lượng khuôn mặt (\(max(1, b.faceCount)) mặt)",
                             value: faceQ,
-                            tint: .blue
+                            tint: DesignTokens.accent
                         )
                     }
 
                     if let faceSharp = b.faceSharpnessNorm {
-                        metricRow(label: "Độ nét vùng mặt", value: faceSharp, tint: .cyan)
+                        metricRow(label: "Độ nét vùng mặt", value: faceSharp, tint: DesignTokens.accent)
                     }
 
                     if let eyes = b.eyesOpenScore {
                         metricRow(
-                            label: b.hasClosedEyes ? "Độ mở mắt (⚠️ Nhắm mắt)" : "Độ mở mắt",
+                            label: b.hasClosedEyes ? "Độ mở mắt (Nhắm mắt)" : "Độ mở mắt",
                             value: eyes,
-                            tint: b.hasClosedEyes ? .red : .green
+                            tint: b.hasClosedEyes ? DesignTokens.destructive : DesignTokens.keep
                         )
                     }
 
-                    metricRow(label: "Độ nét tổng thể", value: b.sharpnessNorm, tint: .teal)
+                    metricRow(label: "Độ nét tổng thể", value: b.sharpnessNorm, tint: .secondary)
                     metricRow(
                         label: "Độ phân giải (\(photo.pixelWidth)×\(photo.pixelHeight))",
                         value: b.resolutionNorm,
-                        tint: .indigo
+                        tint: .secondary
                     )
                 }
 
                 if b.exposurePenalty > 0.01 {
-                    HStack(spacing: 6) {
-                        Image(systemName: "sun.max.trianglebadge.exclamationmark")
-                            .foregroundStyle(.orange)
-                        Text("Trừ điểm phơi sáng: -\(Int((b.exposurePenalty * 100).rounded()))đ")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    }
+                    Text("Trừ điểm phơi sáng: -\(Int((b.exposurePenalty * 100).rounded()))đ")
+                        .font(.caption)
+                        .foregroundStyle(DesignTokens.warning)
                 }
 
                 if !b.summaryTags.isEmpty {
                     Divider()
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Lý do đánh giá:")
-                            .font(.caption.bold())
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
-                        HStack(spacing: 6) {
+                        HStack(spacing: 5) {
                             ForEach(b.summaryTags, id: \.self) { tag in
-                                SummaryTagPill(tag: tag)
+                                QuietTagPill(tag)
                             }
                         }
                     }
@@ -1321,13 +1193,9 @@ private struct PhotoScoreBreakdownPopover: View {
             }
 
             if photo.isFavorite {
-                HStack(spacing: 5) {
-                    Image(systemName: "star.fill")
-                        .foregroundStyle(.yellow)
-                    Text("Đã đánh dấu Yêu thích trong Apple Photos (ưu tiên khi hòa điểm).")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
+                Text("Đã đánh dấu Yêu thích trong Apple Photos (ưu tiên khi hòa điểm).")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(14)
@@ -1344,7 +1212,8 @@ private struct PhotoScoreBreakdownPopover: View {
                     .font(.caption)
                 Spacer()
                 Text("\(percent)%")
-                    .font(.caption.bold().monospacedDigit())
+                    .font(.caption.weight(.semibold))
+                    .tabularDigits()
                     .foregroundStyle(.secondary)
             }
             ProgressView(value: clamped)
@@ -1359,34 +1228,30 @@ private struct PhotoScoreBreakdownPopover: View {
 private struct ScoringCriteriaPopover: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: "sparkles.rectangle.stack.fill")
-                    .foregroundStyle(Color.accentColor)
-                Text("Tiêu chí chọn ảnh đẹp nhất (Apple Vision)")
-                    .font(.headline)
-            }
+            Text("Tiêu chí chọn ảnh đẹp nhất (Apple Vision)")
+                .font(.headline)
 
             Divider()
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 5) {
                 Text("1. Ảnh chân dung / có khuôn mặt")
-                    .font(.callout.bold())
-                Text("• Thẩm mỹ AI: 30% · Chất lượng khuôn mặt: 25%\n• Độ nét riêng vùng mặt: 20% · Độ mở mắt (EAR): 15%\n• Độ phân giải: 10%\n• Trừ nặng -25đ nếu nhắm mắt (⚠️) hoặc phơi sáng quá tối/cháy sáng; luôn ưu tiên ảnh mở mắt khi điểm gần nhau.")
+                    .font(.callout.weight(.semibold))
+                Text("• Thẩm mỹ AI: 30% · Chất lượng khuôn mặt: 25%\n• Độ nét riêng vùng mặt: 20% · Độ mở mắt (EAR): 15%\n• Độ phân giải: 10%\n• Trừ nặng -25đ nếu nhắm mắt hoặc phơi sáng quá tối/cháy sáng; luôn ưu tiên ảnh mở mắt khi điểm gần nhau.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 5) {
                 Text("2. Ảnh phong cảnh / không có mặt")
-                    .font(.callout.bold())
+                    .font(.callout.weight(.semibold))
                 Text("• Thẩm mỹ AI: 50% · Độ nét tổng thể: 35% · Độ phân giải: 15%\n• Trừ điểm nếu ảnh quá tối, cháy sáng hoặc rung mờ.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 5) {
                 Text("3. Tối ưu 2 tầng + Cache SQLite siêu nhẹ")
-                    .font(.callout.bold())
+                    .font(.callout.weight(.semibold))
                 Text("• Tầng 1 quét nhanh ở 299px để gom nhóm & phân loại chủ đề/người.\n• Tầng 2 chỉ soi kỹ khuôn mặt & độ mở mắt (512px) cho ảnh nằm trong nhóm trùng lặp.")
                     .font(.caption)
                     .foregroundStyle(.secondary)

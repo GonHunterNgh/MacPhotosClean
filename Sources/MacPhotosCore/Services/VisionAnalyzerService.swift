@@ -752,6 +752,185 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
 
     // MARK: - Pure Testable Algorithms
 
+    public static func autoPickStoryPhotos(
+        from photos: [PhotoItem],
+        personClusters: [PersonCluster],
+        options: StoryAutoPickOptions
+    ) -> [PhotoItem] {
+        guard options.targetCount > 0, !photos.isEmpty else { return [] }
+
+        // 1. Exclude videos & junk items
+        var eligible = photos.filter { photo in
+            !photo.isVideo && !options.excludeJunkIDs.contains(photo.id)
+        }
+        guard !eligible.isEmpty else { return [] }
+
+        // 2. Filter by selected people (allSelected = intersection for couple/group shots, anySelected = union)
+        if !options.selectedPersonIDs.isEmpty {
+            let clustersByID = Dictionary(uniqueKeysWithValues: personClusters.map { ($0.id, Set($0.assetIDs)) })
+            let allowedIDs: Set<String>
+            switch options.peopleMatchMode {
+            case .allSelected:
+                var intersection: Set<String>?
+                for personID in options.selectedPersonIDs {
+                    guard let assetSet = clustersByID[personID] else {
+                        intersection = []
+                        break
+                    }
+                    if let current = intersection {
+                        intersection = current.intersection(assetSet)
+                    } else {
+                        intersection = assetSet
+                    }
+                }
+                allowedIDs = intersection ?? []
+            case .anySelected:
+                var union = Set<String>()
+                for personID in options.selectedPersonIDs {
+                    if let assetSet = clustersByID[personID] {
+                        union.formUnion(assetSet)
+                    }
+                }
+                allowedIDs = union
+            }
+
+            eligible = eligible.filter { allowedIDs.contains($0.id) }
+            guard !eligible.isEmpty else { return [] }
+        }
+
+        // 3. Filter by optional categories
+        if !options.selectedCategories.isEmpty {
+            eligible = eligible.filter { photo in
+                !Set(photo.categories).isDisjoint(with: options.selectedCategories)
+            }
+            guard !eligible.isEmpty else { return [] }
+        }
+
+        // 4. Filter by optional date range
+        if let dateRange = options.dateRange {
+            eligible = eligible.filter { photo in
+                guard let date = photo.creationDate else { return false }
+                return dateRange.contains(date)
+            }
+            guard !eligible.isEmpty else { return [] }
+        }
+
+        // 5. Exclude blinking/closed-eyes photos (fall back only if zero non-blinking photos exist)
+        if options.excludeClosedEyes {
+            let openEyesOnly = eligible.filter { !($0.scoreBreakdown?.hasClosedEyes ?? false) }
+            if !openEyesOnly.isEmpty {
+                eligible = openEyesOnly
+            }
+        }
+
+        // 6. Sort chronologically ascending (nil dates at end, deterministic ID tie-break)
+        let chronological = eligible.sorted(by: Self.chronologicalOrder)
+        if chronological.count <= options.targetCount {
+            return chronological
+        }
+
+        let targetCount = options.targetCount
+        var buckets: [[PhotoItem]] = Array(repeating: [], count: targetCount)
+
+        let datedPhotos = chronological.filter { $0.creationDate != nil }
+        let useTimeBuckets: Bool
+        if let firstDate = datedPhotos.first?.creationDate,
+           let lastDate = datedPhotos.last?.creationDate,
+           lastDate.timeIntervalSince(firstDate) >= 60 {
+            let span = lastDate.timeIntervalSince(firstDate)
+            var populatedBuckets = Set<Int>()
+            for photo in datedPhotos {
+                let offset = photo.creationDate!.timeIntervalSince(firstDate)
+                let idx = min(targetCount - 1, max(0, Int((offset / span) * Double(targetCount))))
+                populatedBuckets.insert(idx)
+            }
+            // Use equal-time buckets when timeline spreads nicely; fall back to equal-index strata if heavily clustered
+            useTimeBuckets = populatedBuckets.count >= max(2, targetCount / 4)
+        } else {
+            useTimeBuckets = false
+        }
+
+        if useTimeBuckets,
+           let firstDate = datedPhotos.first?.creationDate,
+           let lastDate = datedPhotos.last?.creationDate {
+            let span = lastDate.timeIntervalSince(firstDate)
+            for photo in chronological {
+                if let date = photo.creationDate {
+                    let offset = date.timeIntervalSince(firstDate)
+                    let idx = min(targetCount - 1, max(0, Int((offset / span) * Double(targetCount))))
+                    buckets[idx].append(photo)
+                } else {
+                    buckets[targetCount - 1].append(photo)
+                }
+            }
+        } else {
+            for (i, photo) in chronological.enumerated() {
+                let idx = min(targetCount - 1, (i * targetCount) / chronological.count)
+                buckets[idx].append(photo)
+            }
+        }
+
+        // Pick best photo per populated bucket
+        var picked: [PhotoItem] = []
+        var pickedIDs = Set<String>()
+        picked.reserveCapacity(targetCount)
+
+        for bucket in buckets where !bucket.isEmpty {
+            if let winner = bucket.max(by: Self.storyPhotoLowerPriority) {
+                picked.append(winner)
+                pickedIDs.insert(winner.id)
+            }
+        }
+
+        // Backfill remaining slots from best unpicked photos so final count == targetCount
+        if picked.count < targetCount {
+            let remaining = chronological
+                .filter { !pickedIDs.contains($0.id) }
+                .sorted { !Self.storyPhotoLowerPriority($0, $1) }
+            for photo in remaining {
+                if picked.count >= targetCount { break }
+                picked.append(photo)
+                pickedIDs.insert(photo.id)
+            }
+        }
+
+        return picked.sorted(by: Self.chronologicalOrder)
+    }
+
+    private static func chronologicalOrder(_ lhs: PhotoItem, _ rhs: PhotoItem) -> Bool {
+        switch (lhs.creationDate, rhs.creationDate) {
+        case let (l?, r?):
+            if l != r { return l < r }
+            return lhs.id < rhs.id
+        case (_?, nil):
+            return true
+        case (nil, _?):
+            return false
+        case (nil, nil):
+            return lhs.id < rhs.id
+        }
+    }
+
+    private static func storyPhotoLowerPriority(_ lhs: PhotoItem, _ rhs: PhotoItem) -> Bool {
+        let epsilon = 1e-6
+        let scoreDiff = lhs.qualityScore - rhs.qualityScore
+        if abs(scoreDiff) > epsilon {
+            return scoreDiff < 0
+        }
+        if lhs.isFavorite != rhs.isFavorite {
+            return !lhs.isFavorite && rhs.isFavorite
+        }
+        if lhs.hasFaces != rhs.hasFaces {
+            return !lhs.hasFaces && rhs.hasFaces
+        }
+        let lhsPixels = lhs.pixelWidth * lhs.pixelHeight
+        let rhsPixels = rhs.pixelWidth * rhs.pixelHeight
+        if lhsPixels != rhsPixels {
+            return lhsPixels < rhsPixels
+        }
+        return lhs.id > rhs.id
+    }
+
     public static func clusterFaceCrops(
         samples: [FaceSample],
         distances: (FaceSample, FaceSample) -> Float?,
@@ -1692,15 +1871,15 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
 
         var tags: [String] = []
         if hasClosedEyes {
-            tags.append("⚠️ Nhắm mắt")
+            tags.append("Nhắm mắt")
         }
         if let faceSharp = faceSharpnessNorm, faceSharp < 0.35 {
-            tags.append("⚠️ Mờ mặt")
+            tags.append("Mờ mặt")
         } else if sharpnessNorm < 0.35 {
-            tags.append("⚠️ Hơi mờ")
+            tags.append("Hơi mờ")
         }
         if exposurePenalty > 0 {
-            tags.append(stats.meanLuma < 0.08 ? "⚠️ Thiếu sáng" : "⚠️ Cháy sáng")
+            tags.append(stats.meanLuma < 0.08 ? "Thiếu sáng" : "Cháy sáng")
         }
 
         if let faceSharp = faceSharpnessNorm, faceSharp >= 0.55 {

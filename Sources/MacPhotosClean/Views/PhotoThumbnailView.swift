@@ -1,6 +1,6 @@
 import SwiftUI
 @preconcurrency import AppKit
-import NuoiEmCore
+import MacPhotosCore
 
 public struct PhotoThumbnailView: View {
     public let assetID: String
@@ -13,7 +13,7 @@ public struct PhotoThumbnailView: View {
 
     public init(
         assetID: String,
-        targetSize: CGSize = CGSize(width: 240, height: 240),
+        targetSize: CGSize = DesignTokens.thumbnailTargetSize,
         contentMode: ContentMode = .fill,
         viewModel: AppViewModel
     ) {
@@ -31,18 +31,16 @@ public struct PhotoThumbnailView: View {
         let displayImage = image ?? viewModel.cachedThumbnail(for: assetID, targetSize: targetSize)
 
         ZStack {
-            Color(nsColor: .controlBackgroundColor)
+            QuietSkeletonTile()
 
             if let displayImage {
                 Image(nsImage: displayImage)
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
             } else if didFinishLoading {
-                Image(systemName: "photo")
-                    .font(.title3)
+                Text("Không tải được")
+                    .font(.caption2)
                     .foregroundStyle(.tertiary)
-            } else {
-                Color.secondary.opacity(0.08)
             }
         }
         .clipped()
@@ -86,39 +84,38 @@ public struct PhotoLightboxSheet: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            // Top bar
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 8) {
                         Text(Formatters.dateTime(photo.creationDate))
                             .font(.headline)
                         if photo.isVideo {
-                            Label("Video \(Formatters.duration(photo.duration))", systemImage: "video.fill")
+                            Text("Video \(Formatters.duration(photo.duration))")
                                 .font(.caption)
-                                .padding(.horizontal, 8)
+                                .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
-                                .background(.purple.opacity(0.18), in: Capsule())
-                                .foregroundStyle(.purple)
+                                .background(DesignTokens.mutedTagBackground, in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
+                                .foregroundStyle(.secondary)
                         }
                         if photo.isLivePhoto {
-                            Label("Live Photo", systemImage: "livephoto")
+                            Text("Live Photo")
                                 .font(.caption)
-                                .padding(.horizontal, 8)
+                                .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
-                                .background(.yellow.opacity(0.18), in: Capsule())
-                                .foregroundStyle(.orange)
+                                .background(DesignTokens.warning.opacity(0.14), in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
+                                .foregroundStyle(DesignTokens.warning)
                         }
                         if photo.isScreenshot {
-                            Label("Ảnh chụp màn hình", systemImage: "camera.viewfinder")
+                            Text("Ảnh chụp màn hình")
                                 .font(.caption)
-                                .padding(.horizontal, 8)
+                                .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
-                                .background(.orange.opacity(0.18), in: Capsule())
-                                .foregroundStyle(.orange)
+                                .background(DesignTokens.warning.opacity(0.14), in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
+                                .foregroundStyle(DesignTokens.warning)
                         }
                     }
 
-                    HStack(spacing: 12) {
+                    HStack(spacing: 10) {
                         if photo.pixelWidth > 0 && photo.pixelHeight > 0 {
                             Text("\(photo.pixelWidth) × \(photo.pixelHeight)")
                         }
@@ -127,43 +124,31 @@ public struct PhotoLightboxSheet: View {
                             Text("Điểm chất lượng: \(Int((photo.qualityScore * 100).rounded()))%")
                         }
                         if photo.hasFaces {
-                            Label("Có khuôn mặt", systemImage: "face.smiling")
+                            Text("Có khuôn mặt")
                         }
                     }
                     .font(.caption)
+                    .tabularDigits()
                     .foregroundStyle(.secondary)
                 }
 
                 Spacer()
 
                 if !photo.isVideo {
-                    Button {
+                    Button("Tìm ảnh tương tự") {
                         dismiss()
                         Task { await viewModel.searchSimilar(toAssetID: photo.id) }
-                    } label: {
-                        Label("Tìm ảnh tương tự", systemImage: "sparkle.magnifyingglass")
                     }
                     .buttonStyle(.bordered)
                 }
 
-                Button {
-                    Task { await viewModel.toggleCurated(photoID: photo.id) }
-                } label: {
-                    let inCurated = viewModel.isInCurated(photo.id)
-                    Label(
-                        inCurated ? "Đã trong QuaTangEm" : "Thêm vào QuaTangEm",
-                        systemImage: inCurated ? "heart.fill" : "heart"
-                    )
+                Button(viewModel.isInCurated(photo.id) ? "Bỏ khỏi danh sách chọn" : "Thêm vào Chọn ảnh") {
+                    viewModel.toggleStoryPick(photoID: photo.id)
                 }
-                .tint(viewModel.isInCurated(photo.id) ? .pink : .secondary)
                 .buttonStyle(.bordered)
 
-                Button {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        zoomScale = zoomScale > 1.0 ? 1.0 : 2.0
-                    }
-                } label: {
-                    Label(zoomScale > 1.0 ? "Thu vừa" : "Phóng to 2x", systemImage: zoomScale > 1.0 ? "minus.magnifyingglass" : "plus.magnifyingglass")
+                Button(zoomScale > 1.0 ? "Thu vừa" : "Phóng to 2x") {
+                    zoomScale = zoomScale > 1.0 ? 1.0 : 2.0
                 }
                 .buttonStyle(.bordered)
 
@@ -173,17 +158,16 @@ public struct PhotoLightboxSheet: View {
                 .keyboardShortcut(.escape, modifiers: [])
                 .buttonStyle(.borderedProminent)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .padding(.horizontal, DesignTokens.barHorizontalPadding)
+            .padding(.vertical, 10)
             .background(.bar)
 
             Divider()
 
-            // Image viewport
             GeometryReader { geo in
                 ScrollView([.horizontal, .vertical]) {
                     ZStack {
-                        Color.black.opacity(0.92)
+                        Color.black.opacity(0.94)
 
                         if let fullImage {
                             Image(nsImage: fullImage)
@@ -194,28 +178,21 @@ public struct PhotoLightboxSheet: View {
                                     height: max(geo.size.height, geo.size.height * zoomScale)
                                 )
                                 .onTapGesture(count: 2) {
-                                    withAnimation(.easeInOut(duration: 0.15)) {
-                                        zoomScale = zoomScale > 1.0 ? 1.0 : 2.0
-                                    }
+                                    zoomScale = zoomScale > 1.0 ? 1.0 : 2.0
                                 }
                         } else if isLoading {
-                            VStack(spacing: 10) {
+                            VStack(spacing: 8) {
                                 ProgressView()
-                                    .controlSize(.large)
+                                    .controlSize(.regular)
                                 Text("Đang tải ảnh độ phân giải cao...")
                                     .font(.callout)
-                                    .foregroundStyle(.white.opacity(0.8))
+                                    .foregroundStyle(.white.opacity(0.75))
                             }
                             .frame(width: geo.size.width, height: geo.size.height)
                         } else {
-                            VStack(spacing: 8) {
-                                Image(systemName: "exclamationmark.triangle")
-                                    .font(.largeTitle)
-                                    .foregroundStyle(.white.opacity(0.7))
-                                Text("Không thể tải ảnh độ phân giải cao")
-                                    .foregroundStyle(.white.opacity(0.8))
-                            }
-                            .frame(width: geo.size.width, height: geo.size.height)
+                            Text("Không thể tải ảnh độ phân giải cao")
+                                .foregroundStyle(.white.opacity(0.75))
+                                .frame(width: geo.size.width, height: geo.size.height)
                         }
                     }
                 }
@@ -250,7 +227,7 @@ public struct SimilarComparisonSheet: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("So sánh độ phân giải cao (\(group.items.count) ảnh)")
                         .font(.headline)
-                    Text("Bấm vào ảnh để chuyển trạng thái GIỮ / Sẽ xóa · Nhấn Esc để đóng")
+                    Text("Bấm vào ảnh để chuyển trạng thái Giữ / Sẽ xóa · Nhấn Esc để đóng")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -263,8 +240,8 @@ public struct SimilarComparisonSheet: View {
                 .keyboardShortcut(.escape, modifiers: [])
                 .buttonStyle(.borderedProminent)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .padding(.horizontal, DesignTokens.barHorizontalPadding)
+            .padding(.vertical, 10)
             .background(.bar)
 
             Divider()
@@ -277,7 +254,7 @@ public struct SimilarComparisonSheet: View {
                 }
                 .padding(16)
             }
-            .background(Color.black.opacity(0.9))
+            .background(Color.black.opacity(0.92))
         }
         .frame(minWidth: 980, idealWidth: 1180, minHeight: 660, idealHeight: 780)
         .task(id: group.id) {
@@ -294,7 +271,7 @@ public struct SimilarComparisonSheet: View {
     private func comparisonColumn(item: PhotoItem, index: Int) -> some View {
         let isKept = viewModel.isKept(item.id, in: group)
         let isRecommended = item.id == group.recommendedKeepID
-        let inCurated = viewModel.isInCurated(item.id)
+        let inPicked = viewModel.isInCurated(item.id)
 
         VStack(spacing: 10) {
             ZStack(alignment: .topLeading) {
@@ -314,34 +291,36 @@ public struct SimilarComparisonSheet: View {
                 }
                 .frame(width: group.items.count <= 2 ? 540 : 420, height: 520)
                 .background(Color.black)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-                .opacity(isKept ? 1.0 : 0.48)
+                .clipShape(RoundedRectangle(cornerRadius: DesignTokens.cardRadius))
+                .opacity(isKept ? 1.0 : 0.45)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 10)
-                        .stroke(isKept ? Color.green : Color.red.opacity(0.75), lineWidth: isKept ? 3 : 2)
+                    RoundedRectangle(cornerRadius: DesignTokens.cardRadius)
+                        .stroke(isKept ? DesignTokens.keep : DesignTokens.destructive.opacity(0.75), lineWidth: isKept ? 2.5 : 1.5)
                 )
 
                 HStack(spacing: 6) {
                     Text("#\(index + 1)")
-                        .font(.caption.bold().monospacedDigit())
+                        .font(.caption.bold())
+                        .tabularDigits()
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
-                        .background(.ultraThinMaterial, in: Capsule())
+                        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
+                        .foregroundStyle(.white)
 
-                    Text(isKept ? "GIỮ" : "Sẽ xóa")
+                    Text(isKept ? "Giữ" : "Sẽ xóa")
                         .font(.caption.bold())
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(isKept ? Color.green : Color.red, in: Capsule())
+                        .background(isKept ? DesignTokens.keep : DesignTokens.destructive, in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
                         .foregroundStyle(.white)
 
                     if isRecommended {
-                        Text("⭐ Đề xuất đẹp nhất")
+                        Text("Đề xuất")
                             .font(.caption2.bold())
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(Color.amberBadge, in: Capsule())
-                            .foregroundStyle(.black)
+                            .background(DesignTokens.warning, in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
+                            .foregroundStyle(.white)
                     }
                 }
                 .padding(10)
@@ -354,12 +333,13 @@ public struct SimilarComparisonSheet: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(item.pixelWidth)×\(item.pixelHeight) · \(Formatters.fileSize(item.estimatedFileSize))")
-                        .font(.caption.monospacedDigit())
+                        .font(.caption)
+                        .tabularDigits()
                         .foregroundStyle(.white.opacity(0.9))
                     HStack(spacing: 8) {
                         Text("Điểm: \(Int((item.qualityScore * 100).rounded()))%")
                         if item.hasFaces {
-                            Label("Có mặt", systemImage: "face.smiling")
+                            Text("Có khuôn mặt")
                         }
                         Text(Formatters.timeOnly(item.creationDate))
                     }
@@ -370,20 +350,16 @@ public struct SimilarComparisonSheet: View {
                 Spacer()
 
                 Button {
-                    Task { await viewModel.toggleCurated(photoID: item.id) }
+                    viewModel.toggleStoryPick(photoID: item.id)
                 } label: {
-                    Image(systemName: inCurated ? "heart.fill" : "heart")
-                        .foregroundStyle(inCurated ? .pink : .white.opacity(0.85))
+                    Image(systemName: inPicked ? "heart.fill" : "heart")
+                        .foregroundStyle(inPicked ? DesignTokens.favorite : .white.opacity(0.85))
                 }
                 .buttonStyle(.bordered)
-                .help(inCurated ? "Bỏ khỏi QuaTangEm" : "Thêm vào QuaTangEm")
+                .help(inPicked ? "Bỏ khỏi Chọn ảnh & Video" : "Thêm vào Chọn ảnh & Video")
             }
             .padding(.horizontal, 4)
         }
         .frame(width: group.items.count <= 2 ? 540 : 420)
     }
-}
-
-extension Color {
-    static let amberBadge = Color(red: 1.0, green: 0.80, blue: 0.25)
 }

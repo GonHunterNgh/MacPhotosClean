@@ -1,11 +1,19 @@
 import SwiftUI
 @preconcurrency import AppKit
-import NuoiEmCore
+import MacPhotosCore
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+
+        if let icnsURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+           let icon = NSImage(contentsOf: icnsURL) {
+            NSApp.applicationIconImage = icon
+        } else if let icon = NSImage(named: "AppIcon") {
+            NSApp.applicationIconImage = icon
+        }
+
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -15,12 +23,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @main
-struct NuoiEmCleanerApp: App {
+struct MacPhotosCleanApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var viewModel = AppViewModel()
 
     var body: some Scene {
-        WindowGroup("NuoiEm Cleaner") {
+        WindowGroup("MacPhotosClean") {
             ContentView(viewModel: viewModel)
         }
         .defaultSize(width: 1280, height: 840)

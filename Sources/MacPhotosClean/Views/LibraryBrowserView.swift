@@ -1,6 +1,6 @@
 import SwiftUI
 @preconcurrency import AppKit
-import NuoiEmCore
+import MacPhotosCore
 
 public struct LibraryBrowserView: View {
     @Bindable public var viewModel: AppViewModel
@@ -8,7 +8,7 @@ public struct LibraryBrowserView: View {
     @State private var showDeleteConfirm = false
 
     private let columns = [
-        GridItem(.adaptive(minimum: 155, maximum: 185), spacing: 12)
+        GridItem(.adaptive(minimum: 155, maximum: 185), spacing: DesignTokens.gridSpacing)
     ]
 
     public init(viewModel: AppViewModel) {
@@ -37,25 +37,35 @@ public struct LibraryBrowserView: View {
                 emptyFilteredState
             } else {
                 ScrollView {
-                    LazyVGrid(columns: columns, spacing: 12) {
+                    LazyVGrid(columns: columns, spacing: DesignTokens.gridSpacing) {
                         ForEach(displayedPhotos) { photo in
                             LibraryPhotoCell(
                                 photo: photo,
                                 fileSizeBytes: viewModel.exactFileSize(for: photo),
                                 isSelected: viewModel.selectedLibraryIDs.contains(photo.id),
-                                inCurated: viewModel.isInCurated(photo.id),
+                                inPicked: viewModel.isInCurated(photo.id),
                                 viewModel: viewModel
                             )
                             .equatable()
                         }
                     }
-                    .padding(16)
+                    .padding(DesignTokens.barHorizontalPadding)
                 }
+                .background(DesignTokens.canvasBackground)
             }
 
             if !viewModel.selectedLibraryIDs.isEmpty {
                 Divider()
                 selectionActionBar(displayedPhotos: displayedPhotos)
+            }
+        }
+        .background(DesignTokens.canvasBackground)
+        .onAppear {
+            if !displayedPhotos.isEmpty {
+                viewModel.prefetchThumbnails(
+                    assetIDs: Array(displayedPhotos.prefix(48).map(\.id)),
+                    targetSize: DesignTokens.thumbnailTargetSize
+                )
             }
         }
         .alert("Xác nhận chuyển vào Đã xóa gần đây", isPresented: $showDeleteConfirm) {
@@ -119,12 +129,13 @@ public struct LibraryBrowserView: View {
             Spacer()
 
             Text("\(displayedCount) mục")
-                .font(.callout.monospacedDigit().weight(.medium))
+                .font(.callout.weight(.medium))
                 .foregroundStyle(.secondary)
+                .tabularDigits()
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(.background)
+        .padding(.horizontal, DesignTokens.barHorizontalPadding)
+        .padding(.vertical, DesignTokens.barVerticalPadding)
+        .background(DesignTokens.canvasBackground)
     }
 
     // MARK: - Category Chip Strip
@@ -132,9 +143,8 @@ public struct LibraryBrowserView: View {
     private var categoryChipStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                categoryChip(
+                QuietFilterChip(
                     title: "Tất cả",
-                    systemImage: "square.grid.2x2",
                     count: viewModel.allPhotos.count,
                     isSelected: viewModel.selectedCategory == nil
                 ) {
@@ -142,9 +152,8 @@ public struct LibraryBrowserView: View {
                 }
 
                 ForEach(PhotoCategory.allCases) { category in
-                    categoryChip(
+                    QuietFilterChip(
                         title: category.displayName,
-                        systemImage: category.systemImage,
                         count: viewModel.libraryCount(for: category),
                         isSelected: viewModel.selectedCategory == category
                     ) {
@@ -152,47 +161,10 @@ public struct LibraryBrowserView: View {
                     }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 9)
+            .padding(.horizontal, DesignTokens.barHorizontalPadding)
+            .padding(.vertical, 8)
         }
-        .background(Color(nsColor: .windowBackgroundColor))
-    }
-
-    private func categoryChip(
-        title: String,
-        systemImage: String,
-        count: Int,
-        isSelected: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: systemImage)
-                    .font(.caption)
-                Text(title)
-                    .font(.callout.weight(isSelected ? .semibold : .regular))
-                Text("\(count)")
-                    .font(.caption.monospacedDigit().weight(.semibold))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .background(
-                        isSelected ? Color.white.opacity(0.24) : Color.secondary.opacity(0.16),
-                        in: Capsule()
-                    )
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(
-                isSelected ? Color.accentColor : Color(nsColor: .controlBackgroundColor),
-                in: Capsule()
-            )
-            .foregroundStyle(isSelected ? .white : .primary)
-            .overlay(
-                Capsule()
-                    .stroke(isSelected ? Color.clear : Color.secondary.opacity(0.24), lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
+        .background(DesignTokens.panelBackground)
     }
 
     // MARK: - People Avatar Strip
@@ -206,40 +178,37 @@ public struct LibraryBrowserView: View {
                     VStack(spacing: 6) {
                         ZStack {
                             Circle()
-                                .fill(viewModel.selectedPersonID == nil ? Color.accentColor.opacity(0.18) : Color(nsColor: .controlBackgroundColor))
-                                .frame(width: 54, height: 54)
-                            Image(systemName: "person.3.fill")
-                                .font(.title3)
-                                .foregroundStyle(viewModel.selectedPersonID == nil ? Color.accentColor : .secondary)
+                                .fill(viewModel.selectedPersonID == nil ? DesignTokens.accent.opacity(0.14) : DesignTokens.canvasBackground)
+                                .frame(width: 52, height: 52)
+                            Text("Tất cả")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(viewModel.selectedPersonID == nil ? DesignTokens.accent : .secondary)
                         }
                         .overlay(
                             Circle()
                                 .stroke(
-                                    viewModel.selectedPersonID == nil ? Color.accentColor : Color.secondary.opacity(0.28),
-                                    lineWidth: viewModel.selectedPersonID == nil ? 2.5 : 1
+                                    viewModel.selectedPersonID == nil ? DesignTokens.accent : DesignTokens.hairline,
+                                    lineWidth: viewModel.selectedPersonID == nil ? 2 : 1
                                 )
                         )
 
-                        Text("Tất cả mọi người")
+                        Text("Mọi người")
                             .font(.caption.weight(viewModel.selectedPersonID == nil ? .semibold : .regular))
                             .lineLimit(1)
                         Text("\(viewModel.allPhotos.count) ảnh")
-                            .font(.caption2.monospacedDigit())
+                            .font(.caption2)
                             .foregroundStyle(.secondary)
+                            .tabularDigits()
                     }
-                    .frame(width: 96)
+                    .frame(width: 82)
                 }
                 .buttonStyle(.plain)
 
                 if viewModel.personClusters.isEmpty {
-                    HStack(spacing: 8) {
-                        Image(systemName: "face.smiling")
-                            .foregroundStyle(.secondary)
-                        Text("Chưa có cụm khuôn mặt nào (cần quét ảnh có ít nhất 2 ảnh cùng 1 người).")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 12)
+                    Text("Chưa có cụm khuôn mặt nào (cần quét ảnh có ít nhất 2 ảnh cùng 1 người).")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 12)
                 } else {
                     ForEach(viewModel.personClusters) { cluster in
                         PersonAvatarChip(
@@ -253,10 +222,10 @@ public struct LibraryBrowserView: View {
                     }
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, DesignTokens.barHorizontalPadding)
             .padding(.vertical, 10)
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(DesignTokens.panelBackground)
     }
 
     // MARK: - Bottom Selection Bar
@@ -265,12 +234,14 @@ public struct LibraryBrowserView: View {
         HStack(spacing: 10) {
             HStack(spacing: 6) {
                 Text("Đã chọn \(viewModel.selectedLibraryIDs.count) ảnh")
-                    .font(.callout.weight(.semibold).monospacedDigit())
+                    .font(.callout.weight(.semibold))
+                    .tabularDigits()
                 Text("·")
                     .foregroundStyle(.secondary)
                 Text("~\(Formatters.fileSize(selectedLibraryBytes))")
-                    .font(.callout.monospacedDigit())
+                    .font(.callout)
                     .foregroundStyle(.secondary)
+                    .tabularDigits()
             }
 
             Divider()
@@ -290,49 +261,38 @@ public struct LibraryBrowserView: View {
 
             Spacer()
 
-            Button {
+            Button("Thêm vào Chọn ảnh & Video") {
                 Task { await viewModel.addSelectedLibraryToCurated() }
-            } label: {
-                Label("❤️ QuaTangEm", systemImage: "heart.fill")
             }
             .buttonStyle(.bordered)
-            .tint(.pink)
             .disabled(viewModel.isPerformingAction)
 
-            Button {
+            Button("Đưa sang Nén") {
                 viewModel.sendToCompression(assetIDs: Array(viewModel.selectedLibraryIDs))
-            } label: {
-                Label("🗜 Đưa sang Nén", systemImage: "arrow.down.right.and.arrow.up.left")
             }
             .buttonStyle(.bordered)
             .disabled(viewModel.isPerformingAction)
 
-            Button {
+            Button("Chuyển vào Đã xóa gần đây") {
                 showDeleteConfirm = true
-            } label: {
-                Label("Chuyển vào Đã xóa gần đây", systemImage: "trash.fill")
-                    .font(.callout.weight(.semibold))
             }
             .buttonStyle(.borderedProminent)
-            .tint(.red)
+            .tint(DesignTokens.destructive)
             .disabled(viewModel.isPerformingAction)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.horizontal, DesignTokens.barHorizontalPadding)
+        .padding(.vertical, DesignTokens.barVerticalPadding)
         .background(.bar)
     }
 
     // MARK: - Empty States
 
     private var emptyBeforeScanState: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 12) {
             Spacer()
-            Image(systemName: "photo.on.rectangle.angled")
-                .font(.system(size: 48))
-                .foregroundStyle(.secondary)
             Text("Thư viện ảnh thông minh")
                 .font(.title3.weight(.semibold))
-            Text("Bấm \"Quét ngay\" ở thanh trên để nạp ảnh, phân loại theo Chủ đề (Người, Đồ ăn, Du lịch, Thú cưng...) và gom nhóm Khuôn mặt offline trên máy.")
+            Text("Bấm \"Quét\" ở thanh trên để nạp ảnh, phân loại theo Chủ đề (Người, Đồ ăn, Du lịch, Thú cưng...) và gom nhóm Khuôn mặt offline trên máy.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -341,7 +301,6 @@ public struct LibraryBrowserView: View {
                 viewModel.startScan()
             }
             .buttonStyle(.borderedProminent)
-            .controlSize(.large)
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -350,9 +309,6 @@ public struct LibraryBrowserView: View {
     private var emptyFilteredState: some View {
         VStack(spacing: 12) {
             Spacer()
-            Image(systemName: "line.3.horizontal.decrease.circle")
-                .font(.system(size: 40))
-                .foregroundStyle(.secondary)
             Text("Không có ảnh nào khớp bộ lọc hiện tại")
                 .font(.headline)
             Button("Đặt lại bộ lọc") {
@@ -387,26 +343,26 @@ private struct PersonAvatarChip: View {
                 Button(action: onSelect) {
                     ZStack {
                         Circle()
-                            .fill(Color(nsColor: .controlBackgroundColor))
-                            .frame(width: 54, height: 54)
+                            .fill(DesignTokens.canvasBackground)
+                            .frame(width: 52, height: 52)
 
                         if let faceImage {
                             Image(nsImage: faceImage)
                                 .resizable()
                                 .aspectRatio(contentMode: .fill)
-                                .frame(width: 54, height: 54)
+                                .frame(width: 52, height: 52)
                                 .clipShape(Circle())
                         } else {
-                            Image(systemName: "person.fill")
-                                .font(.title3)
+                            Text(String(cluster.displayName.prefix(1)).uppercased())
+                                .font(.callout.weight(.semibold))
                                 .foregroundStyle(.secondary)
                         }
                     }
                     .overlay(
                         Circle()
                             .stroke(
-                                isSelected ? Color.accentColor : Color.secondary.opacity(0.28),
-                                lineWidth: isSelected ? 2.5 : 1
+                                isSelected ? DesignTokens.accent : DesignTokens.hairline,
+                                lineWidth: isSelected ? 2 : 1
                             )
                     )
                 }
@@ -417,14 +373,14 @@ private struct PersonAvatarChip: View {
                     showRenamePopover = true
                 } label: {
                     Image(systemName: "pencil")
-                        .font(.system(size: 9, weight: .bold))
+                        .font(.system(size: 9, weight: .semibold))
                         .padding(4)
-                        .background(Color(nsColor: .windowBackgroundColor), in: Circle())
+                        .background(DesignTokens.canvasBackground, in: Circle())
                         .overlay(
                             Circle()
-                                .stroke(Color.secondary.opacity(0.35), lineWidth: 1)
+                                .stroke(DesignTokens.hairline, lineWidth: 1)
                         )
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
                 .help("Đặt tên cho người này")
@@ -432,7 +388,7 @@ private struct PersonAvatarChip: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Đặt tên khuôn mặt")
                             .font(.headline)
-                        TextField("Đặt tên (VD: Em yêu)", text: $draftName)
+                        TextField("Nhập tên...", text: $draftName)
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 220)
                             .onSubmit {
@@ -459,16 +415,17 @@ private struct PersonAvatarChip: View {
                 VStack(spacing: 1) {
                     Text(cluster.displayName)
                         .font(.caption.weight(isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? Color.accentColor : .primary)
+                        .foregroundStyle(isSelected ? DesignTokens.accent : .primary)
                         .lineLimit(1)
                     Text("\(cluster.photoCount) ảnh")
-                        .font(.caption2.monospacedDigit())
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .tabularDigits()
                 }
             }
             .buttonStyle(.plain)
         }
-        .frame(width: 84)
+        .frame(width: 82)
         .task(id: "\(cluster.representativeAssetID)_\(cluster.id)") {
             faceImage = await viewModel.faceThumbnail(
                 for: cluster.representativeAssetID,
@@ -494,14 +451,14 @@ private struct LibraryPhotoCell: View, Equatable {
     let photo: PhotoItem
     let fileSizeBytes: Int64
     let isSelected: Bool
-    let inCurated: Bool
+    let inPicked: Bool
     let viewModel: AppViewModel
 
     nonisolated static func == (lhs: LibraryPhotoCell, rhs: LibraryPhotoCell) -> Bool {
         lhs.photo == rhs.photo
             && lhs.fileSizeBytes == rhs.fileSizeBytes
             && lhs.isSelected == rhs.isSelected
-            && lhs.inCurated == rhs.inCurated
+            && lhs.inPicked == rhs.inPicked
     }
 
     var body: some View {
@@ -509,7 +466,7 @@ private struct LibraryPhotoCell: View, Equatable {
             ZStack(alignment: .top) {
                 PhotoThumbnailView(
                     assetID: photo.id,
-                    targetSize: CGSize(width: 240, height: 240),
+                    targetSize: DesignTokens.thumbnailTargetSize,
                     contentMode: .fill,
                     viewModel: viewModel
                 )
@@ -517,28 +474,37 @@ private struct LibraryPhotoCell: View, Equatable {
                 .frame(maxWidth: .infinity)
                 .clipped()
 
-                // Top overlays: selection + heart/favorite badges
+                // Top overlays: selection indicator + story-pick heart toggle
                 HStack(alignment: .top, spacing: 4) {
-                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                        .font(.callout.weight(.semibold))
-                        .foregroundStyle(isSelected ? Color.accentColor : Color.white.opacity(0.9))
-                        .padding(3)
-                        .background(isSelected ? Color.white : Color.black.opacity(0.45), in: Circle())
+                    Circle()
+                        .fill(isSelected ? DesignTokens.accent : Color.black.opacity(0.38))
+                        .frame(width: 18, height: 18)
+                        .overlay(
+                            Circle()
+                                .stroke(Color.white.opacity(0.9), lineWidth: 1.2)
+                        )
+                        .overlay {
+                            if isSelected {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                        }
 
                     Spacer()
 
-                    if inCurated {
-                        Image(systemName: "heart.fill")
-                            .font(.caption2.bold())
-                            .foregroundStyle(.pink)
-                            .padding(5)
-                            .background(.black.opacity(0.62), in: Circle())
-                    } else if photo.isFavorite {
-                        Image(systemName: "star.fill")
-                            .font(.caption2.bold())
-                            .foregroundStyle(.yellow)
-                            .padding(5)
-                            .background(.black.opacity(0.62), in: Circle())
+                    if !photo.isVideo {
+                        Button {
+                            viewModel.toggleStoryPick(photoID: photo.id)
+                        } label: {
+                            Image(systemName: inPicked ? "heart.fill" : "heart")
+                                .font(.caption2.weight(.semibold))
+                                .padding(5)
+                                .background(.black.opacity(0.60), in: Circle())
+                                .foregroundStyle(inPicked ? DesignTokens.favorite : .white)
+                        }
+                        .buttonStyle(.plain)
+                        .help(inPicked ? "Bỏ khỏi Chọn ảnh & Video" : "Thêm vào Chọn ảnh & Video")
                     }
                 }
                 .padding(7)
@@ -548,18 +514,19 @@ private struct LibraryPhotoCell: View, Equatable {
                     Spacer()
                     HStack(spacing: 4) {
                         if photo.isVideo {
-                            Label(Formatters.duration(photo.duration), systemImage: "video.fill")
-                                .font(.caption2.monospacedDigit().bold())
+                            Text("Video \(Formatters.duration(photo.duration))")
+                                .font(.caption2.weight(.semibold))
+                                .tabularDigits()
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(.black.opacity(0.72), in: Capsule())
+                                .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
                                 .foregroundStyle(.white)
                         } else if photo.isLivePhoto {
                             Text("LIVE")
-                                .font(.system(size: 9, weight: .bold))
+                                .font(.system(size: 9, weight: .semibold))
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 2)
-                                .background(.black.opacity(0.72), in: Capsule())
+                                .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
                                 .foregroundStyle(.white)
                         }
                         Spacer()
@@ -569,25 +536,27 @@ private struct LibraryPhotoCell: View, Equatable {
             }
 
             HStack(spacing: 4) {
-                Text(Formatters.dateTime(photo.creationDate))
+                Text(Formatters.dateOnly(photo.creationDate))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .tabularDigits()
                 Spacer(minLength: 4)
                 Text(Formatters.fileSize(fileSizeBytes))
-                    .font(.caption2.monospacedDigit().weight(.medium))
+                    .font(.caption2.weight(.medium))
                     .foregroundStyle(.primary)
+                    .tabularDigits()
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
-            .background(Color(nsColor: .controlBackgroundColor))
+            .background(DesignTokens.panelBackground)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .clipShape(RoundedRectangle(cornerRadius: DesignTokens.cardRadius))
         .overlay(
-            RoundedRectangle(cornerRadius: 10)
+            RoundedRectangle(cornerRadius: DesignTokens.cardRadius)
                 .stroke(
-                    isSelected ? Color.accentColor : Color.secondary.opacity(0.22),
-                    lineWidth: isSelected ? 2.5 : 1
+                    isSelected ? DesignTokens.accent : DesignTokens.hairline,
+                    lineWidth: isSelected ? 2 : 1
                 )
         )
         .contentShape(Rectangle())
@@ -599,33 +568,24 @@ private struct LibraryPhotoCell: View, Equatable {
             viewModel.handleLibraryTileClick(photoID: photo.id, shiftPressed: shiftPressed)
         }
         .contextMenu {
-            Button {
+            Button("Tìm ảnh tương tự") {
                 Task { await viewModel.searchSimilar(toAssetID: photo.id) }
-            } label: {
-                Label("🔍 Tìm ảnh tương tự", systemImage: "sparkle.magnifyingglass")
             }
 
-            Button {
-                Task { await viewModel.toggleCurated(photoID: photo.id) }
-            } label: {
-                Label(
-                    inCurated ? "❤️ Bỏ khỏi QuaTangEm" : "❤️ Thêm vào QuaTangEm",
-                    systemImage: inCurated ? "heart.slash" : "heart.fill"
-                )
+            if !photo.isVideo {
+                Button(inPicked ? "Bỏ khỏi Chọn ảnh & Video" : "Thêm vào Chọn ảnh & Video") {
+                    viewModel.toggleStoryPick(photoID: photo.id)
+                }
             }
 
-            Button {
+            Button("Mở trong Nén & Tiết kiệm") {
                 viewModel.sendToCompression(assetIDs: [photo.id])
-            } label: {
-                Label("🗜 Mở trong Nén & Tiết kiệm", systemImage: "arrow.down.right.and.arrow.up.left")
             }
 
             Divider()
 
-            Button {
+            Button("Xem lớn") {
                 viewModel.previewPhoto = photo
-            } label: {
-                Label("Xem lớn", systemImage: "magnifyingglass")
             }
         }
     }

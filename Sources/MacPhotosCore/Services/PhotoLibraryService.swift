@@ -429,6 +429,32 @@ public final class PhotoLibraryService: PhotoLibraryProviding, @unchecked Sendab
         return image
     }
 
+    public func startCachingThumbnails(assetIDs: [String], targetSize: CGSize) {
+        guard !assetIDs.isEmpty else { return }
+        let assets: [PHAsset] = assetCache.withLock { cache in
+            assetIDs.compactMap { cache[$0] }
+        }
+        guard !assets.isEmpty else { return }
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .highQualityFormat
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = true
+        imageManager.startCachingImages(for: assets, targetSize: targetSize, contentMode: .aspectFill, options: options)
+    }
+
+    public func stopCachingThumbnails(assetIDs: [String], targetSize: CGSize) {
+        guard !assetIDs.isEmpty else { return }
+        let assets: [PHAsset] = assetCache.withLock { cache in
+            assetIDs.compactMap { cache[$0] }
+        }
+        guard !assets.isEmpty else { return }
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .highQualityFormat
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = true
+        imageManager.stopCachingImages(for: assets, targetSize: targetSize, contentMode: .aspectFill, options: options)
+    }
+
     public func loadFullImage(assetID: String, maxDimension: CGFloat) async -> NSImage? {
         let dimension = max(64, maxDimension)
         return await requestImage(
@@ -592,7 +618,7 @@ public final class PhotoLibraryService: PhotoLibraryProviding, @unchecked Sendab
     public func addAssetsToAlbum(ids: [String], albumTitle: String) async throws {
         guard !ids.isEmpty else { return }
         let trimmedTitle = albumTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        let targetTitle = trimmedTitle.isEmpty ? "QuaTangEm" : trimmedTitle
+        let targetTitle = trimmedTitle.isEmpty ? "Best Moments" : trimmedTitle
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
         guard assets.count > 0 else { return }
 
@@ -666,14 +692,45 @@ public final class PhotoLibraryService: PhotoLibraryProviding, @unchecked Sendab
         for id in ids {
             if Task.isCancelled { break }
             guard let asset = assetMap[id] else { continue }
-            let url = try await exportSingleAsset(asset, to: directory)
+            let url = try await exportSingleAsset(asset, to: directory, preferredFilenameOverride: nil)
             exportedURLs.append(url)
         }
 
         return exportedURLs
     }
 
-    private func exportSingleAsset(_ asset: PHAsset, to directory: URL) async throws -> URL {
+    public func exportNumberedPhotos(photos: [PhotoItem], to directory: URL) async throws -> [URL] {
+        guard !photos.isEmpty else { return [] }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let ids = photos.map(\.id)
+        let fetchResult = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+        var assetMap: [String: PHAsset] = [:]
+        fetchResult.enumerateObjects { asset, _, _ in
+            assetMap[asset.localIdentifier] = asset
+        }
+
+        let dateFormatter = DateFormatter()
+        dateFormatter.locale = Locale(identifier: "en_US_POSIX")
+        dateFormatter.dateFormat = "yyyy-MM-dd"
+
+        var exportedURLs: [URL] = []
+        exportedURLs.reserveCapacity(photos.count)
+
+        for (index, photo) in photos.enumerated() {
+            if Task.isCancelled { break }
+            guard let asset = assetMap[photo.id] else { continue }
+            let seq = String(format: "%03d", index + 1)
+            let datePart = (photo.creationDate ?? asset.creationDate).map { dateFormatter.string(from: $0) } ?? "undated"
+            let stem = "\(seq)_\(datePart)"
+            let url = try await exportSingleAsset(asset, to: directory, preferredFilenameOverride: stem)
+            exportedURLs.append(url)
+        }
+
+        return exportedURLs
+    }
+
+    private func exportSingleAsset(_ asset: PHAsset, to directory: URL, preferredFilenameOverride: String?) async throws -> URL {
         let resources = PHAssetResource.assetResources(for: asset)
         let preferredTypes: [PHAssetResourceType] = asset.mediaType == .video
             ? [.fullSizeVideo, .video]
@@ -682,7 +739,14 @@ public final class PhotoLibraryService: PhotoLibraryProviding, @unchecked Sendab
         if let resource = preferredTypes.lazy.compactMap({ type in
             resources.first(where: { $0.type == type })
         }).first ?? resources.first {
-            let safeName = Self.sanitizedFilename(resource.originalFilename, fallbackBase: asset.localIdentifier)
+            let safeName: String
+            if let overrideStem = preferredFilenameOverride {
+                let rawExt = (resource.originalFilename as NSString).pathExtension.lowercased()
+                let ext = rawExt.isEmpty ? (asset.mediaType == .video ? "mov" : "jpg") : rawExt
+                safeName = Self.sanitizedFilename("\(overrideStem).\(ext)", fallbackBase: "\(overrideStem).jpg")
+            } else {
+                safeName = Self.sanitizedFilename(resource.originalFilename, fallbackBase: asset.localIdentifier)
+            }
             let destination = Self.uniqueDestinationURL(in: directory, preferredFilename: safeName)
 
             let options = PHAssetResourceRequestOptions()
@@ -705,7 +769,12 @@ public final class PhotoLibraryService: PhotoLibraryProviding, @unchecked Sendab
         // Fallback for image assets when PHAssetResource is unavailable
         let (data, uti) = try await requestOriginalImageData(for: asset)
         let ext = uti.flatMap { UTType($0)?.preferredFilenameExtension } ?? "jpg"
-        let baseName = Self.sanitizedFilename("\(asset.localIdentifier).\(ext)", fallbackBase: "photo.\(ext)")
+        let baseName: String
+        if let overrideStem = preferredFilenameOverride {
+            baseName = Self.sanitizedFilename("\(overrideStem).\(ext)", fallbackBase: "\(overrideStem).\(ext)")
+        } else {
+            baseName = Self.sanitizedFilename("\(asset.localIdentifier).\(ext)", fallbackBase: "photo.\(ext)")
+        }
         let destination = Self.uniqueDestinationURL(in: directory, preferredFilename: baseName)
         try data.write(to: destination, options: .atomic)
         return destination

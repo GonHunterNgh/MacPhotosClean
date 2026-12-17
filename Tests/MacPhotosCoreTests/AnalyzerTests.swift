@@ -1,7 +1,8 @@
 import XCTest
 import CoreGraphics
+import AVFoundation
 import SQLite3
-@testable import NuoiEmCore
+@testable import MacPhotosCore
 
 final class AnalyzerTests: XCTestCase {
 
@@ -297,7 +298,7 @@ final class AnalyzerTests: XCTestCase {
             faceCount: 1,
             resolutionNorm: 1.0,
             exposurePenalty: 0.0,
-            summaryTags: ["⚠️ Nhắm mắt", "Mặt nét"]
+            summaryTags: ["Nhắm mắt", "Mặt nét"]
         )
 
         // Even if closed-eyes photo has a slightly higher raw score (within 0.15 safety margin),
@@ -912,7 +913,7 @@ final class AnalyzerTests: XCTestCase {
 
     private static func makeTempSQLiteURL() -> URL {
         FileManager.default.temporaryDirectory
-            .appendingPathComponent("nuoiem-cache-test-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("macphotosclean-cache-test-\(UUID().uuidString)", isDirectory: true)
             .appendingPathComponent("analysis-cache.sqlite", isDirectory: false)
     }
 
@@ -1191,6 +1192,190 @@ final class AnalyzerTests: XCTestCase {
         let namesAfterDelete = await store.loadPersonNames()
         XCTAssertNil(namesAfterDelete["person-b-0"])
         XCTAssertEqual(namesAfterDelete["person-a-0"], "Em yêu")
+
+        // Verify defaultDatabaseURL points to MacPhotosClean (no old brand path)
+        let defaultURL = AnalysisCacheStore.defaultDatabaseURL()
+        XCTAssertTrue(defaultURL.path.hasSuffix("MacPhotosClean/analysis-cache.sqlite"))
+    }
+
+    // MARK: - v5 Story Auto-Pick (Multi-Person & Chronological Stratified Buckets) Tests
+
+    func testAutoPickStoryPhotos_peopleAllSelectedVsAnySelectedAndFilters() {
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+
+        let openBD = PhotoScoreBreakdown(aestheticNorm: 0.8, sharpnessNorm: 0.8, hasClosedEyes: false, faceCount: 2, resolutionNorm: 1.0)
+        let closedBD = PhotoScoreBreakdown(aestheticNorm: 0.9, sharpnessNorm: 0.9, hasClosedEyes: true, faceCount: 2, resolutionNorm: 1.0)
+
+        // Couple shots containing BOTH person A and person B
+        let coupleGood = PhotoItem(id: "couple-1", creationDate: base, qualityScore: 0.85, hasFaces: true, scoreBreakdown: openBD)
+        let coupleBlinking = PhotoItem(id: "couple-blink", creationDate: base.addingTimeInterval(100), qualityScore: 0.92, hasFaces: true, scoreBreakdown: closedBD)
+        let coupleJunk = PhotoItem(id: "couple-junk", creationDate: base.addingTimeInterval(200), qualityScore: 0.95, hasFaces: true, scoreBreakdown: openBD)
+        let coupleVideo = PhotoItem(id: "couple-vid", creationDate: base.addingTimeInterval(300), isVideo: true, qualityScore: 0.99)
+
+        // Solo shots
+        let soloA = PhotoItem(id: "solo-a", creationDate: base.addingTimeInterval(400), qualityScore: 0.80, hasFaces: true, scoreBreakdown: openBD)
+        let soloB = PhotoItem(id: "solo-b", creationDate: base.addingTimeInterval(500), qualityScore: 0.78, hasFaces: true, scoreBreakdown: openBD)
+        let stranger = PhotoItem(id: "stranger", creationDate: base.addingTimeInterval(600), qualityScore: 0.99, hasFaces: true, scoreBreakdown: openBD)
+
+        let clusterA = PersonCluster(
+            id: "person-A",
+            displayName: "Person A",
+            representativeAssetID: "solo-a",
+            representativeFaceBox: .zero,
+            assetIDs: ["couple-1", "couple-blink", "couple-junk", "couple-vid", "solo-a"]
+        )
+        let clusterB = PersonCluster(
+            id: "person-B",
+            displayName: "Person B",
+            representativeAssetID: "solo-b",
+            representativeFaceBox: .zero,
+            assetIDs: ["couple-1", "couple-blink", "couple-junk", "couple-vid", "solo-b"]
+        )
+
+        let allPhotos = [coupleGood, coupleBlinking, coupleJunk, coupleVideo, soloA, soloB, stranger]
+
+        // .allSelected (intersection): ONLY couple-1 survives (video, junk, blinking, and solos excluded!)
+        let allSelectedResult = VisionAnalyzerService.autoPickStoryPhotos(
+            from: allPhotos,
+            personClusters: [clusterA, clusterB],
+            options: StoryAutoPickOptions(
+                targetCount: 10,
+                selectedPersonIDs: ["person-A", "person-B"],
+                peopleMatchMode: .allSelected,
+                excludeClosedEyes: true,
+                excludeJunkIDs: ["couple-junk"]
+            )
+        )
+        XCTAssertEqual(allSelectedResult.map(\.id), ["couple-1"])
+
+        // .anySelected (union): couple-1, solo-a, solo-b in chronological order (stranger/junk/video/blinking still excluded)
+        let anySelectedResult = VisionAnalyzerService.autoPickStoryPhotos(
+            from: allPhotos,
+            personClusters: [clusterA, clusterB],
+            options: StoryAutoPickOptions(
+                targetCount: 10,
+                selectedPersonIDs: ["person-A", "person-B"],
+                peopleMatchMode: .anySelected,
+                excludeClosedEyes: true,
+                excludeJunkIDs: ["couple-junk"]
+            )
+        )
+        XCTAssertEqual(anySelectedResult.map(\.id), ["couple-1", "solo-a", "solo-b"])
+    }
+
+    func testAutoPickStoryPhotos_chronologicalTimeStratifiedBucketsAndTargetCap() {
+        // 4 distinct months, 3 photos per month -> targetCount = 4 should pick the highest-quality photo from EACH month in chronological order!
+        let day: TimeInterval = 86_400
+        let jan = Date(timeIntervalSince1970: 1_704_067_200) // Jan 1, 2024
+        let feb = jan.addingTimeInterval(32 * day)
+        let mar = jan.addingTimeInterval(62 * day)
+        let apr = jan.addingTimeInterval(92 * day)
+
+        let photos: [PhotoItem] = [
+            // Unsorted input order on purpose
+            PhotoItem(id: "mar-low", creationDate: mar, qualityScore: 0.40),
+            PhotoItem(id: "mar-best", creationDate: mar.addingTimeInterval(3600), qualityScore: 0.91),
+            PhotoItem(id: "jan-mid", creationDate: jan, qualityScore: 0.60),
+            PhotoItem(id: "jan-best", creationDate: jan.addingTimeInterval(3600), qualityScore: 0.88),
+            PhotoItem(id: "jan-low", creationDate: jan.addingTimeInterval(7200), qualityScore: 0.30),
+            PhotoItem(id: "apr-low", creationDate: apr, qualityScore: 0.50),
+            PhotoItem(id: "apr-best", creationDate: apr.addingTimeInterval(3600), qualityScore: 0.94),
+            PhotoItem(id: "feb-low", creationDate: feb, qualityScore: 0.25),
+            PhotoItem(id: "feb-best", creationDate: feb.addingTimeInterval(3600), qualityScore: 0.72),
+            PhotoItem(id: "feb-mid", creationDate: feb.addingTimeInterval(7200), qualityScore: 0.55)
+        ]
+
+        let picked = VisionAnalyzerService.autoPickStoryPhotos(
+            from: photos,
+            personClusters: [],
+            options: StoryAutoPickOptions(targetCount: 4, excludeClosedEyes: true)
+        )
+
+        XCTAssertEqual(picked.count, 4)
+        XCTAssertEqual(picked.map(\.id), ["jan-best", "feb-best", "mar-best", "apr-best"])
+    }
+
+    // MARK: - v5 JourneyVideoExportService Tests
+
+    func testJourneyVideoExport_pureHelpers() {
+        let start = JourneyVideoExportService.kenBurnsTransform(progress: 0.0, index: 0)
+        let end0 = JourneyVideoExportService.kenBurnsTransform(progress: 1.0, index: 0)
+        let end1 = JourneyVideoExportService.kenBurnsTransform(progress: 1.0, index: 1)
+
+        XCTAssertEqual(start.scale, 1.0, accuracy: 1e-4)
+        XCTAssertEqual(start.offsetX, 0.0, accuracy: 1e-4)
+        XCTAssertEqual(end0.scale, 1.07, accuracy: 1e-4)
+        XCTAssertGreaterThan(end0.offsetX, 0)
+        XCTAssertLessThan(end1.offsetX, 0, "Alternating slide indices should drift in opposite horizontal directions")
+
+        var comps = DateComponents()
+        comps.year = 2025
+        comps.month = 2
+        comps.day = 14
+        comps.hour = 12
+        let valentine = Calendar(identifier: .gregorian).date(from: comps)
+
+        XCTAssertEqual(
+            JourneyVideoExportService.numberedExportFilename(index: 1, date: valentine, ext: ".JPG"),
+            "001_2025-02-14.jpg"
+        )
+        XCTAssertEqual(
+            JourneyVideoExportService.numberedExportFilename(index: 12, date: nil, ext: "heic"),
+            "012_undated.heic"
+        )
+    }
+
+    func testJourneyVideoExport_rendersValid1080pMP4EndToEnd() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("macphotosclean-video-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let outputURL = tempDir.appendingPathComponent("journey-test.mp4")
+        let base = Date(timeIntervalSince1970: 1_739_491_200) // 2025-02-14
+        let photo1 = PhotoItem(id: "slide-1", creationDate: base, pixelWidth: 1920, pixelHeight: 1080)
+        let photo2 = PhotoItem(id: "slide-2", creationDate: base.addingTimeInterval(86_400), pixelWidth: 1080, pixelHeight: 1920)
+
+        let landscapeImg = Self.makeCheckerboardCGImage(width: 640, height: 360, tileSize: 32)
+        let portraitImg = Self.makeDiagonalStripesCGImage(width: 360, height: 640)
+
+        let exporter = JourneyVideoExportService()
+        let options = VideoExportOptions(
+            outputURL: outputURL,
+            secondsPerPhoto: 0.6,
+            transitionDuration: 0.2,
+            width: 1920,
+            height: 1080,
+            fps: 15,
+            enableKenBurns: true,
+            showDateOverlay: true,
+            titleText: nil,
+            subtitleText: nil,
+            backgroundAudioURL: nil
+        )
+
+        let result = try await exporter.exportVideo(
+            photos: [photo1, photo2],
+            options: options,
+            imageLoader: { id, _ in id == "slide-1" ? landscapeImg : portraitImg },
+            progress: { _ in }
+        )
+
+        XCTAssertEqual(result.outputURL, outputURL)
+        XCTAssertEqual(result.photoCount, 2)
+        XCTAssertGreaterThan(result.fileSizeBytes, 0)
+        XCTAssertGreaterThan(result.durationSeconds, 0.5)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outputURL.path))
+
+        // Verify via AVURLAsset that the rendered .mp4 contains a valid 1920x1080 video track
+        let asset = AVURLAsset(url: outputURL)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        XCTAssertEqual(videoTracks.count, 1)
+        if let track = videoTracks.first {
+            let naturalSize = try await track.load(.naturalSize)
+            XCTAssertEqual(naturalSize.width, 1920, accuracy: 0.5)
+            XCTAssertEqual(naturalSize.height, 1080, accuracy: 0.5)
+        }
     }
 
     func testAnalyze_emptyInputReturnsCleanEmptyResult() async {
