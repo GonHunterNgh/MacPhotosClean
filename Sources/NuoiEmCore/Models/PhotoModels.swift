@@ -1,0 +1,684 @@
+import Foundation
+@preconcurrency import AppKit
+import CoreGraphics
+
+public enum PhotoAuthStatus: Sendable, Equatable {
+    case notDetermined
+    case authorized
+    case limited
+    case denied
+    case restricted
+}
+
+public struct AlbumInfo: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let title: String
+    public let count: Int
+
+    public init(id: String, title: String, count: Int) {
+        self.id = id
+        self.title = title
+        self.count = count
+    }
+}
+
+public enum ScanScope: Hashable, Sendable {
+    case lastDays(Int)
+    case allPhotos
+    case album(id: String, title: String)
+    case dateRange(start: Date, end: Date)
+}
+
+public enum JunkCategory: String, CaseIterable, Identifiable, Sendable {
+    case screenshot
+    case blurryOrLowQuality
+    case largeVideo
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .screenshot:
+            return "Ảnh chụp màn hình"
+        case .blurryOrLowQuality:
+            return "Ảnh mờ / điểm thấp"
+        case .largeVideo:
+            return "Video nặng"
+        }
+    }
+}
+
+public enum PhotoCategory: String, CaseIterable, Identifiable, Codable, Sendable {
+    case people
+    case food
+    case travelNature
+    case pets
+    case documentsText
+    case video
+    case other
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .people:
+            return "Người"
+        case .food:
+            return "Đồ ăn"
+        case .travelNature:
+            return "Du lịch & Cảnh"
+        case .pets:
+            return "Thú cưng"
+        case .documentsText:
+            return "Tài liệu & Chữ"
+        case .video:
+            return "Video"
+        case .other:
+            return "Khác"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .people:
+            return "person.2.fill"
+        case .food:
+            return "fork.knife"
+        case .travelNature:
+            return "mountain.2.fill"
+        case .pets:
+            return "pawprint.fill"
+        case .documentsText:
+            return "doc.text.fill"
+        case .video:
+            return "video.fill"
+        case .other:
+            return "photo.fill"
+        }
+    }
+}
+
+public struct FaceCropRecord: Hashable, Codable, Sendable {
+    public let boundingBox: CGRect
+    public let featurePrintData: Data
+
+    public init(boundingBox: CGRect, featurePrintData: Data) {
+        self.boundingBox = boundingBox
+        self.featurePrintData = featurePrintData
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case x, y, width, height, featurePrintData
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let x = try container.decode(Double.self, forKey: .x)
+        let y = try container.decode(Double.self, forKey: .y)
+        let width = try container.decode(Double.self, forKey: .width)
+        let height = try container.decode(Double.self, forKey: .height)
+        self.boundingBox = CGRect(x: x, y: y, width: width, height: height)
+        self.featurePrintData = try container.decode(Data.self, forKey: .featurePrintData)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(Double(boundingBox.origin.x), forKey: .x)
+        try container.encode(Double(boundingBox.origin.y), forKey: .y)
+        try container.encode(Double(boundingBox.size.width), forKey: .width)
+        try container.encode(Double(boundingBox.size.height), forKey: .height)
+        try container.encode(featurePrintData, forKey: .featurePrintData)
+    }
+
+    public static func == (lhs: FaceCropRecord, rhs: FaceCropRecord) -> Bool {
+        lhs.boundingBox == rhs.boundingBox && lhs.featurePrintData == rhs.featurePrintData
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(Double(boundingBox.origin.x))
+        hasher.combine(Double(boundingBox.origin.y))
+        hasher.combine(Double(boundingBox.size.width))
+        hasher.combine(Double(boundingBox.size.height))
+        hasher.combine(featurePrintData)
+    }
+}
+
+public struct PersonCluster: Identifiable, Hashable, Sendable {
+    public let id: String
+    public var displayName: String
+    public let representativeAssetID: String
+    public let representativeFaceBox: CGRect
+    public let assetIDs: [String]
+
+    public var photoCount: Int { assetIDs.count }
+
+    public init(
+        id: String,
+        displayName: String,
+        representativeAssetID: String,
+        representativeFaceBox: CGRect,
+        assetIDs: [String]
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.representativeAssetID = representativeAssetID
+        self.representativeFaceBox = representativeFaceBox
+        self.assetIDs = assetIDs
+    }
+
+    public static func == (lhs: PersonCluster, rhs: PersonCluster) -> Bool {
+        lhs.id == rhs.id
+            && lhs.displayName == rhs.displayName
+            && lhs.representativeAssetID == rhs.representativeAssetID
+            && lhs.representativeFaceBox == rhs.representativeFaceBox
+            && lhs.assetIDs == rhs.assetIDs
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id)
+        hasher.combine(displayName)
+        hasher.combine(representativeAssetID)
+        hasher.combine(Double(representativeFaceBox.origin.x))
+        hasher.combine(Double(representativeFaceBox.origin.y))
+        hasher.combine(Double(representativeFaceBox.size.width))
+        hasher.combine(Double(representativeFaceBox.size.height))
+        hasher.combine(assetIDs)
+    }
+}
+
+public struct VisualSearchMatch: Identifiable, Hashable, Sendable {
+    public var id: String { photo.id }
+    public let photo: PhotoItem
+    public let distance: Float
+    public let similarityPercent: Int
+
+    public init(photo: PhotoItem, distance: Float, similarityPercent: Int) {
+        self.photo = photo
+        self.distance = distance
+        self.similarityPercent = similarityPercent
+    }
+}
+
+public enum CompressionPreset: String, CaseIterable, Identifiable, Sendable {
+    case gentle
+    case balanced
+    case compact
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .gentle:
+            return "Nhẹ nhàng"
+        case .balanced:
+            return "Cân bằng"
+        case .compact:
+            return "Siêu nhẹ"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .gentle:
+            return "HEIC 85% giữ nguyên kích thước gốc · Video HEVC chất lượng cao nhất"
+        case .balanced:
+            return "HEIC 75% tối đa 4096px · Video HEVC 1080p (Khuyên dùng)"
+        case .compact:
+            return "HEIC 65% tối đa 2048px · Video 720p tiết kiệm dung lượng tối đa"
+        }
+    }
+
+    public var heicQuality: CGFloat {
+        switch self {
+        case .gentle:
+            return 0.85
+        case .balanced:
+            return 0.75
+        case .compact:
+            return 0.65
+        }
+    }
+
+    public var maxPhotoEdge: Int? {
+        switch self {
+        case .gentle:
+            return nil
+        case .balanced:
+            return 4096
+        case .compact:
+            return 2048
+        }
+    }
+}
+
+public struct CompressionPreviewResult: Sendable {
+    public let assetID: String
+    public let originalBytes: Int64
+    public let compressedBytes: Int64
+    public let savingsPercent: Double
+    public let previewImageData: Data?
+    public let skippedTooSmall: Bool
+    public let isEstimated: Bool
+
+    public init(
+        assetID: String,
+        originalBytes: Int64,
+        compressedBytes: Int64,
+        savingsPercent: Double,
+        previewImageData: Data? = nil,
+        skippedTooSmall: Bool = false,
+        isEstimated: Bool = false
+    ) {
+        self.assetID = assetID
+        self.originalBytes = originalBytes
+        self.compressedBytes = compressedBytes
+        self.savingsPercent = savingsPercent
+        self.previewImageData = previewImageData
+        self.skippedTooSmall = skippedTooSmall
+        self.isEstimated = isEstimated
+    }
+}
+
+public struct CompressionBatchProgress: Sendable {
+    public let completed: Int
+    public let total: Int
+    public let currentAssetID: String
+    public let phase: String
+
+    public var fraction: Double {
+        guard total > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(completed) / Double(total)))
+    }
+
+    public init(completed: Int, total: Int, currentAssetID: String, phase: String) {
+        self.completed = completed
+        self.total = total
+        self.currentAssetID = currentAssetID
+        self.phase = phase
+    }
+}
+
+public struct CompressionBatchResult: Sendable {
+    public let compressedCount: Int
+    public let skippedLivePhotos: Int
+    public let skippedMinimalSavings: Int
+    public let failedCount: Int
+    public let bytesBefore: Int64
+    public let bytesAfter: Int64
+    public let replacedOriginalIDs: [String]
+    public let newAssetIDs: [String]
+
+    public var savedBytes: Int64 {
+        max(0, bytesBefore - bytesAfter)
+    }
+
+    public init(
+        compressedCount: Int,
+        skippedLivePhotos: Int,
+        skippedMinimalSavings: Int,
+        failedCount: Int,
+        bytesBefore: Int64,
+        bytesAfter: Int64,
+        replacedOriginalIDs: [String],
+        newAssetIDs: [String]
+    ) {
+        self.compressedCount = compressedCount
+        self.skippedLivePhotos = skippedLivePhotos
+        self.skippedMinimalSavings = skippedMinimalSavings
+        self.failedCount = failedCount
+        self.bytesBefore = bytesBefore
+        self.bytesAfter = bytesAfter
+        self.replacedOriginalIDs = replacedOriginalIDs
+        self.newAssetIDs = newAssetIDs
+    }
+}
+
+public protocol MediaCompressing: Sendable {
+    func previewCompression(assetID: String, preset: CompressionPreset) async -> CompressionPreviewResult?
+    func compressAndReplaceInPhotos(
+        assetIDs: [String],
+        preset: CompressionPreset,
+        skipLivePhotos: Bool,
+        minSavingsRatio: Double,
+        progress: @escaping @Sendable (CompressionBatchProgress) -> Void
+    ) async -> CompressionBatchResult
+    func estimatedCompressedBytes(for item: PhotoItem, preset: CompressionPreset) -> Int64
+}
+
+public struct PhotoScoreBreakdown: Codable, Hashable, Sendable {
+    public let aestheticNorm: Double
+    public let sharpnessNorm: Double
+    public let faceQualityNorm: Double?
+    public let faceSharpnessNorm: Double?
+    public let eyesOpenScore: Double?
+    public let hasClosedEyes: Bool
+    public let faceCount: Int
+    public let resolutionNorm: Double
+    public let exposurePenalty: Double
+    public let summaryTags: [String]
+
+    public init(
+        aestheticNorm: Double,
+        sharpnessNorm: Double,
+        faceQualityNorm: Double? = nil,
+        faceSharpnessNorm: Double? = nil,
+        eyesOpenScore: Double? = nil,
+        hasClosedEyes: Bool = false,
+        faceCount: Int = 0,
+        resolutionNorm: Double,
+        exposurePenalty: Double = 0,
+        summaryTags: [String] = []
+    ) {
+        self.aestheticNorm = aestheticNorm
+        self.sharpnessNorm = sharpnessNorm
+        self.faceQualityNorm = faceQualityNorm
+        self.faceSharpnessNorm = faceSharpnessNorm
+        self.eyesOpenScore = eyesOpenScore
+        self.hasClosedEyes = hasClosedEyes
+        self.faceCount = faceCount
+        self.resolutionNorm = resolutionNorm
+        self.exposurePenalty = exposurePenalty
+        self.summaryTags = summaryTags
+    }
+}
+
+public struct ScanOptions: Hashable, Sendable {
+    public var similarityThreshold: Float
+    public var includeCrossDayDuplicates: Bool
+    public var maxConcurrency: Int
+
+    public init(
+        similarityThreshold: Float = 0.65,
+        includeCrossDayDuplicates: Bool = false,
+        maxConcurrency: Int = 3
+    ) {
+        self.similarityThreshold = similarityThreshold
+        self.includeCrossDayDuplicates = includeCrossDayDuplicates
+        self.maxConcurrency = maxConcurrency
+    }
+}
+
+public struct CacheStats: Sendable, Equatable {
+    public let entryCount: Int
+    public let databaseSizeBytes: Int64
+
+    public init(entryCount: Int, databaseSizeBytes: Int64) {
+        self.entryCount = entryCount
+        self.databaseSizeBytes = databaseSizeBytes
+    }
+}
+
+public struct CachedPhotoAnalysis: Sendable {
+    public let assetID: String
+    public let cacheVersion: Int
+    public let modificationTimestamp: Double?
+    public let stage1Done: Bool
+    public let stage2Done: Bool
+    public let featurePrintData: Data?
+    public let aestheticScore: Double?
+    public let isUtility: Bool
+    public let laplacianVariance: Double
+    public let meanLuma: Double
+    public let lumaStdDev: Double
+    public let qualityScore: Double
+    public let faceQualityScore: Double?
+    public let hasFaces: Bool
+    public let scoreBreakdown: PhotoScoreBreakdown?
+    public let categories: [PhotoCategory]
+    public let faceCrops: [FaceCropRecord]
+
+    public init(
+        assetID: String,
+        cacheVersion: Int,
+        modificationTimestamp: Double? = nil,
+        stage1Done: Bool,
+        stage2Done: Bool = false,
+        featurePrintData: Data? = nil,
+        aestheticScore: Double? = nil,
+        isUtility: Bool = false,
+        laplacianVariance: Double = 0,
+        meanLuma: Double = 0.5,
+        lumaStdDev: Double = 0,
+        qualityScore: Double = 0,
+        faceQualityScore: Double? = nil,
+        hasFaces: Bool = false,
+        scoreBreakdown: PhotoScoreBreakdown? = nil,
+        categories: [PhotoCategory] = [],
+        faceCrops: [FaceCropRecord] = []
+    ) {
+        self.assetID = assetID
+        self.cacheVersion = cacheVersion
+        self.modificationTimestamp = modificationTimestamp
+        self.stage1Done = stage1Done
+        self.stage2Done = stage2Done
+        self.featurePrintData = featurePrintData
+        self.aestheticScore = aestheticScore
+        self.isUtility = isUtility
+        self.laplacianVariance = laplacianVariance
+        self.meanLuma = meanLuma
+        self.lumaStdDev = lumaStdDev
+        self.qualityScore = qualityScore
+        self.faceQualityScore = faceQualityScore
+        self.hasFaces = hasFaces
+        self.scoreBreakdown = scoreBreakdown
+        self.categories = categories
+        self.faceCrops = faceCrops
+    }
+}
+
+public protocol AnalysisCaching: Sendable {
+    func loadEntries(for assetIDs: [String]) async -> [String: CachedPhotoAnalysis]
+    func upsertEntries(_ entries: [CachedPhotoAnalysis]) async
+    func deleteEntries(for assetIDs: [String]) async
+    func clearAll() async
+    func stats() async -> CacheStats
+    func loadAllFeaturePrints() async -> [String: Data]
+    func loadPersonNames() async -> [String: String]
+    func savePersonName(clusterID: String, name: String) async
+}
+
+public struct PhotoItem: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let creationDate: Date?
+    public let modificationDate: Date?
+    public let pixelWidth: Int
+    public let pixelHeight: Int
+    public let isVideo: Bool
+    public let duration: TimeInterval
+    public let isScreenshot: Bool
+    public let isFavorite: Bool
+    public let estimatedFileSize: Int64
+    public var qualityScore: Double
+    public var aestheticScore: Double?
+    public var faceQualityScore: Double?
+    public var hasFaces: Bool
+    public var scoreBreakdown: PhotoScoreBreakdown?
+    public var categories: [PhotoCategory]
+    public var isLivePhoto: Bool
+
+    public init(
+        id: String,
+        creationDate: Date? = nil,
+        modificationDate: Date? = nil,
+        pixelWidth: Int = 0,
+        pixelHeight: Int = 0,
+        isVideo: Bool = false,
+        duration: TimeInterval = 0,
+        isScreenshot: Bool = false,
+        isFavorite: Bool = false,
+        estimatedFileSize: Int64 = 0,
+        qualityScore: Double = 0,
+        aestheticScore: Double? = nil,
+        faceQualityScore: Double? = nil,
+        hasFaces: Bool = false,
+        scoreBreakdown: PhotoScoreBreakdown? = nil,
+        categories: [PhotoCategory] = [],
+        isLivePhoto: Bool = false
+    ) {
+        self.id = id
+        self.creationDate = creationDate
+        self.modificationDate = modificationDate
+        self.pixelWidth = pixelWidth
+        self.pixelHeight = pixelHeight
+        self.isVideo = isVideo
+        self.duration = duration
+        self.isScreenshot = isScreenshot
+        self.isFavorite = isFavorite
+        self.estimatedFileSize = estimatedFileSize
+        self.qualityScore = qualityScore
+        self.aestheticScore = aestheticScore
+        self.faceQualityScore = faceQualityScore
+        self.hasFaces = hasFaces
+        self.scoreBreakdown = scoreBreakdown
+        self.categories = categories
+        self.isLivePhoto = isLivePhoto
+    }
+}
+
+public struct JunkItem: Identifiable, Hashable, Sendable {
+    public var id: String { photo.id }
+    public let photo: PhotoItem
+    public let category: JunkCategory
+    public let reason: String
+
+    public init(photo: PhotoItem, category: JunkCategory, reason: String) {
+        self.photo = photo
+        self.category = category
+        self.reason = reason
+    }
+}
+
+public struct SimilarGroup: Identifiable, Hashable, Sendable {
+    public let id: UUID
+    public var items: [PhotoItem]
+    public var recommendedKeepID: String
+    public var captureDate: Date?
+
+    public init(
+        id: UUID = UUID(),
+        items: [PhotoItem],
+        recommendedKeepID: String,
+        captureDate: Date? = nil
+    ) {
+        self.id = id
+        self.items = items
+        self.recommendedKeepID = recommendedKeepID
+        self.captureDate = captureDate
+    }
+}
+
+public struct ScanProgress: Sendable {
+    public let phase: String
+    public let completed: Int
+    public let total: Int
+
+    public var fraction: Double {
+        guard total > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(completed) / Double(total)))
+    }
+
+    public init(phase: String, completed: Int, total: Int) {
+        self.phase = phase
+        self.completed = completed
+        self.total = total
+    }
+}
+
+public struct ScanResult: Sendable {
+    public let totalScanned: Int
+    public let junkItems: [JunkItem]
+    public let similarGroups: [SimilarGroup]
+    public let durationSeconds: Double
+    public let cachedHitsCount: Int
+    public let newlyAnalyzedCount: Int
+    public let reclusteredFromCache: Bool
+    public let allScannedPhotos: [PhotoItem]
+    public let personClusters: [PersonCluster]
+
+    public init(
+        totalScanned: Int,
+        junkItems: [JunkItem],
+        similarGroups: [SimilarGroup],
+        durationSeconds: Double,
+        cachedHitsCount: Int = 0,
+        newlyAnalyzedCount: Int = 0,
+        reclusteredFromCache: Bool = false,
+        allScannedPhotos: [PhotoItem] = [],
+        personClusters: [PersonCluster] = []
+    ) {
+        self.totalScanned = totalScanned
+        self.junkItems = junkItems
+        self.similarGroups = similarGroups
+        self.durationSeconds = durationSeconds
+        self.cachedHitsCount = cachedHitsCount
+        self.newlyAnalyzedCount = newlyAnalyzedCount
+        self.reclusteredFromCache = reclusteredFromCache
+        self.allScannedPhotos = allScannedPhotos
+        self.personClusters = personClusters
+    }
+}
+
+public protocol PhotoLibraryProviding: Sendable {
+    func authorizationStatus() -> PhotoAuthStatus
+    func requestAuthorization() async -> PhotoAuthStatus
+    func fetchAlbums() async -> [AlbumInfo]
+    func fetchEmptyAlbums() async -> [AlbumInfo]
+    func deleteEmptyAlbums(ids: [String]) async throws -> Int
+    func fetchExactFileSizes(ids: [String]) async -> [String: Int64]
+    func fetchAssets(scope: ScanScope) async -> [PhotoItem]
+    func loadThumbnail(assetID: String, targetSize: CGSize) async -> NSImage?
+    func loadFullImage(assetID: String, maxDimension: CGFloat) async -> NSImage?
+    func loadCGImage(assetID: String, targetSize: CGSize) async -> CGImage?
+    func deleteAssets(ids: [String]) async throws
+    func addAssetsToAlbum(ids: [String], albumTitle: String) async throws
+    func removeAssetsFromAlbum(ids: [String], albumTitle: String) async throws
+    func fetchAssetIDs(inAlbumTitle: String) async -> Set<String>
+    func exportAssets(ids: [String], to directory: URL) async throws -> [URL]
+}
+
+public protocol VisionAnalyzing: Sendable {
+    func analyze(
+        items: [PhotoItem],
+        imageLoader: @escaping @Sendable (String, CGSize) async -> CGImage?,
+        options: ScanOptions,
+        progress: @escaping @Sendable (ScanProgress) -> Void
+    ) async -> ScanResult
+
+    func analyze(
+        items: [PhotoItem],
+        imageLoader: @escaping @Sendable (String, CGSize) async -> CGImage?,
+        similarityThreshold: Float,
+        progress: @escaping @Sendable (ScanProgress) -> Void
+    ) async -> ScanResult
+
+    func findSimilarPhotos(
+        to queryImage: CGImage,
+        candidates: [PhotoItem],
+        maxDistance: Float,
+        maxResults: Int
+    ) async -> [VisualSearchMatch]
+
+    func findSimilarPhotos(
+        toAssetID: String,
+        candidates: [PhotoItem],
+        imageLoader: @escaping @Sendable (String, CGSize) async -> CGImage?,
+        maxDistance: Float,
+        maxResults: Int
+    ) async -> [VisualSearchMatch]
+}
+
+public extension VisionAnalyzing {
+    func analyze(
+        items: [PhotoItem],
+        imageLoader: @escaping @Sendable (String, CGSize) async -> CGImage?,
+        similarityThreshold: Float,
+        progress: @escaping @Sendable (ScanProgress) -> Void
+    ) async -> ScanResult {
+        await analyze(
+            items: items,
+            imageLoader: imageLoader,
+            options: ScanOptions(similarityThreshold: similarityThreshold),
+            progress: progress
+        )
+    }
+}

@@ -1,0 +1,21 @@
+# Build & SwiftPM artifacts
+.build/
+build/
+.swiftpm/
+
+# User exports & local caches
+Exports/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# macOS & IDE
+.DS_Store
+*.xcuserstate
+xcuserdata/
+.vscode/
+
+# Secrets & scratch
+.env
+.env.*
+.scratch/
