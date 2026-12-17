@@ -131,7 +131,7 @@ public struct SimilarPickerView: View {
         }
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, DesignTokens.barVerticalPadding)
-        .background(DesignTokens.panelBackground.opacity(0.6))
+        .background(DesignTokens.panelBackground)
     }
 
     // MARK: - Multi-Group Mode ("Toàn bộ nhóm" — Virtualized Fixed-Height Horizontal Strips)
@@ -339,7 +339,7 @@ public struct SimilarPickerView: View {
         }
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 10)
-        .background(.bar)
+        .background(DesignTokens.panelBackground)
     }
 
     // MARK: - Focus Mode ("Từng nhóm") Header & Navigator
@@ -450,7 +450,7 @@ public struct SimilarPickerView: View {
         }
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 9)
-        .background(DesignTokens.panelBackground.opacity(0.4))
+        .background(DesignTokens.panelBackground)
     }
 
     private func shortcutHint(key: String, label: String) -> some View {
@@ -675,7 +675,7 @@ public struct SimilarPickerView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-            .background(DesignTokens.panelBackground)
+            .background(DesignTokens.cardSurface)
             .contentShape(Rectangle())
             .onTapGesture {
                 let shiftPressed = NSEvent.modifierFlags.contains(.shift)
@@ -771,7 +771,7 @@ public struct SimilarPickerView: View {
         }
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 10)
-        .background(.bar)
+        .background(DesignTokens.panelBackground)
     }
 
     // MARK: - Empty & Done States
@@ -1054,7 +1054,7 @@ private struct SimilarPhotoTileView: View, Equatable {
             .padding(.horizontal, 7)
             .padding(.vertical, 5)
             .frame(width: 185, height: 61, alignment: .topLeading)
-            .background(DesignTokens.panelBackground)
+            .background(DesignTokens.cardSurface)
             .contentShape(Rectangle())
             .onTapGesture(count: 2, perform: onDoubleTap)
             .onTapGesture(count: 1) {

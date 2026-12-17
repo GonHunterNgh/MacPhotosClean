@@ -98,6 +98,100 @@ public enum PhotoCategory: String, CaseIterable, Identifiable, Codable, Sendable
     }
 }
 
+public struct CodableRect: Hashable, Codable, Sendable {
+    public let x: Double
+    public let y: Double
+    public let width: Double
+    public let height: Double
+
+    public var cgRect: CGRect {
+        CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+
+    public init(_ rect: CGRect) {
+        self.x = Double(rect.origin.x)
+        self.y = Double(rect.origin.y)
+        self.width = Double(rect.size.width)
+        self.height = Double(rect.size.height)
+    }
+}
+
+public struct FaceSeed: Identifiable, Hashable, Codable, Sendable {
+    public var id: String { "\(assetID)#\(faceIndex)" }
+    public let assetID: String
+    public let faceIndex: Int
+    public let boundingBox: CodableRect
+
+    public var cgRect: CGRect { boundingBox.cgRect }
+
+    public init(assetID: String, faceIndex: Int, boundingBox: CodableRect) {
+        self.assetID = assetID
+        self.faceIndex = faceIndex
+        self.boundingBox = boundingBox
+    }
+
+    public init(assetID: String, faceIndex: Int, boundingBox: CGRect) {
+        self.assetID = assetID
+        self.faceIndex = faceIndex
+        self.boundingBox = CodableRect(boundingBox)
+    }
+}
+
+public struct SavedPersonGroup: Identifiable, Hashable, Codable, Sendable {
+    public let id: String
+    public var name: String
+    public var seedFaces: [FaceSeed]
+    public var includedAssetIDs: [String]
+    public var excludedAssetIDs: [String]
+    public var threshold: Float
+    public var matchedAssetIDs: [String]
+
+    public init(
+        id: String = UUID().uuidString,
+        name: String,
+        seedFaces: [FaceSeed],
+        includedAssetIDs: [String] = [],
+        excludedAssetIDs: [String] = [],
+        threshold: Float = 0.42,
+        matchedAssetIDs: [String] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.seedFaces = seedFaces
+        self.includedAssetIDs = includedAssetIDs
+        self.excludedAssetIDs = excludedAssetIDs
+        self.threshold = threshold
+        self.matchedAssetIDs = matchedAssetIDs
+    }
+}
+
+public struct FaceCandidateCard: Identifiable, Hashable, Sendable {
+    public var id: String { seed.id }
+    public let seed: FaceSeed
+    public let photoCount: Int
+    public let sourceClusterID: String?
+    public let displayLabel: String
+
+    public init(
+        seed: FaceSeed,
+        photoCount: Int,
+        sourceClusterID: String? = nil,
+        displayLabel: String
+    ) {
+        self.seed = seed
+        self.photoCount = photoCount
+        self.sourceClusterID = sourceClusterID
+        self.displayLabel = displayLabel
+    }
+}
+
 public struct FaceCropRecord: Hashable, Codable, Sendable {
     public let boundingBox: CGRect
     public let featurePrintData: Data
@@ -473,8 +567,12 @@ public protocol AnalysisCaching: Sendable {
     func clearAll() async
     func stats() async -> CacheStats
     func loadAllFeaturePrints() async -> [String: Data]
+    func loadAllFaceCrops() async -> [String: [FaceCropRecord]]
     func loadPersonNames() async -> [String: String]
     func savePersonName(clusterID: String, name: String) async
+    func loadSavedPeople() async -> [SavedPersonGroup]
+    func savePersonGroup(_ group: SavedPersonGroup) async
+    func deletePersonGroup(id: String) async
 }
 
 public struct PhotoItem: Identifiable, Hashable, Sendable {
@@ -796,6 +894,14 @@ public protocol VisionAnalyzing: Sendable {
         imageLoader: @escaping @Sendable (String, CGSize) async -> CGImage?,
         maxDistance: Float,
         maxResults: Int
+    ) async -> [VisualSearchMatch]
+
+    func matchPhotosForFaceSeeds(
+        seedFaces: [FaceSeed],
+        candidates: [PhotoItem],
+        excludedAssetIDs: Set<String>,
+        includedAssetIDs: Set<String>,
+        threshold: Float
     ) async -> [VisualSearchMatch]
 }
 

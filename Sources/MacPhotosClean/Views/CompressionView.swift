@@ -33,19 +33,27 @@ public struct CompressionView: View {
             topControlsBar
 
             if viewModel.isCompressing, let progress = viewModel.compressionProgress {
-                Divider()
+                Rectangle()
+                    .fill(DesignTokens.hairline)
+                    .frame(height: 1)
                 compressionProgressBanner(progress)
             } else if let result = viewModel.lastCompressionResult {
-                Divider()
+                Rectangle()
+                    .fill(DesignTokens.hairline)
+                    .frame(height: 1)
                 lastResultBanner(result)
             }
 
             if viewModel.isLoadingCompressionPreview || viewModel.compressionPreview != nil {
-                Divider()
+                Rectangle()
+                    .fill(DesignTokens.hairline)
+                    .frame(height: 1)
                 beforeAfterPreviewStrip
             }
 
-            Divider()
+            Rectangle()
+                .fill(DesignTokens.hairline)
+                .frame(height: 1)
 
             if candidates.isEmpty {
                 emptyState
@@ -72,7 +80,9 @@ public struct CompressionView: View {
                 .background(DesignTokens.canvasBackground)
             }
 
-            Divider()
+            Rectangle()
+                .fill(DesignTokens.hairline)
+                .frame(height: 1)
             bottomActionBar(candidatesCount: candidates.count, savings: savings)
         }
         .background(DesignTokens.canvasBackground)
@@ -126,7 +136,7 @@ public struct CompressionView: View {
                             .controlSize(.small)
                         Text("Đang đo dung lượng chính xác...")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DesignTokens.secondaryText)
                     }
                 }
 
@@ -140,7 +150,7 @@ public struct CompressionView: View {
             HStack(spacing: 12) {
                 Text("Mức nén:")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesignTokens.secondaryText)
 
                 Picker("Mức nén", selection: $viewModel.compressionPreset) {
                     ForEach(CompressionPreset.allCases) { preset in
@@ -154,7 +164,7 @@ public struct CompressionView: View {
 
                 Text(viewModel.compressionPreset.subtitle)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesignTokens.secondaryText)
                     .lineLimit(1)
 
                 Spacer()
@@ -162,7 +172,7 @@ public struct CompressionView: View {
         }
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 10)
-        .background(DesignTokens.canvasBackground)
+        .background(DesignTokens.panelBackground)
     }
 
     // MARK: - Live Progress & Result Banners
@@ -173,11 +183,12 @@ public struct CompressionView: View {
                 HStack {
                     Text(progress.phase.isEmpty ? "Đang nén..." : progress.phase)
                         .font(.callout.weight(.medium))
+                        .foregroundStyle(DesignTokens.primaryText)
                         .lineLimit(1)
                     Spacer()
                     Text("\(progress.completed) / \(progress.total) (\(Int((progress.fraction * 100).rounded()))%)")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DesignTokens.secondaryText)
                         .tabularDigits()
                 }
 
@@ -204,8 +215,8 @@ public struct CompressionView: View {
                     + (result.skippedMinimalSavings > 0 ? " · Bỏ qua \(result.skippedMinimalSavings) đã tối ưu" : "")
                     + (result.failedCount > 0 ? " · \(result.failedCount) lỗi" : "")
             )
-            .font(.caption.weight(.medium))
-            .foregroundStyle(result.compressedCount > 0 ? DesignTokens.keep : .secondary)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(result.compressedCount > 0 ? DesignTokens.keep : DesignTokens.secondaryText)
             .tabularDigits()
 
             Spacer()
@@ -217,12 +228,12 @@ public struct CompressionView: View {
                     .font(.caption2.weight(.semibold))
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(DesignTokens.secondaryText)
             .help("Ẩn thông báo")
         }
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 7)
-        .background(DesignTokens.keep.opacity(0.08))
+        .background(DesignTokens.keep.opacity(0.10))
     }
 
     // MARK: - Interactive Before/After Preview Strip
@@ -235,7 +246,7 @@ public struct CompressionView: View {
                         .controlSize(.small)
                     Text("Đang nén thử để so sánh chất lượng gốc và sau nén...")
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DesignTokens.secondaryText)
                 }
                 .frame(maxWidth: .infinity, minHeight: 150)
             } else if let preview = viewModel.compressionPreview {
@@ -274,6 +285,7 @@ public struct CompressionView: View {
                     HStack {
                         Text("Xem trước kết quả nén (\(presetLabel(viewModel.compressionPreset)))")
                             .font(.headline)
+                            .foregroundStyle(DesignTokens.primaryText)
                         Spacer()
                         Button("Đóng xem trước") {
                             viewModel.clearCompressionPreview()
@@ -285,7 +297,7 @@ public struct CompressionView: View {
                     HStack(spacing: 12) {
                         statBlock(label: "Dung lượng gốc", value: Formatters.fileSize(preview.originalBytes), tint: nil)
                         Text("→")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DesignTokens.secondaryText)
                         statBlock(
                             label: preview.isEstimated ? "Ước tính sau nén" : "Thực tế sau nén",
                             value: Formatters.fileSize(preview.compressedBytes),
@@ -293,16 +305,11 @@ public struct CompressionView: View {
                         )
 
                         let pct = Int(preview.savingsPercent.rounded())
-                        Text(preview.skippedTooSmall ? "Chỉ giảm \(max(0, pct))%" : "Giảm \(max(0, pct))%")
-                            .font(.callout.weight(.semibold))
-                            .tabularDigits()
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(
-                                (preview.skippedTooSmall ? DesignTokens.warning : DesignTokens.keep).opacity(0.14),
-                                in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius)
-                            )
-                            .foregroundStyle(preview.skippedTooSmall ? DesignTokens.warning : DesignTokens.keep)
+                        StudioBadge(
+                            preview.skippedTooSmall ? "Chỉ giảm \(max(0, pct))%" : "Giảm \(max(0, pct))%",
+                            tint: preview.skippedTooSmall ? DesignTokens.warning : DesignTokens.keep,
+                            filled: true
+                        )
                     }
 
                     if preview.skippedTooSmall {
@@ -312,11 +319,11 @@ public struct CompressionView: View {
                     } else if preview.isEstimated {
                         Text("Video sử dụng mức nén HEVC phần cứng — dung lượng trên là ước tính; bản thực tế sẽ tự kiểm tra ngưỡng ≥ 15% trước khi thay thế.")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DesignTokens.secondaryText)
                     } else {
                         Text("Kéo thanh trượt trên ảnh hoặc chuyển giữa \"Bản gốc\" và \"Sau nén\" để kiểm tra độ sắc nét trước khi nén hàng loạt.")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DesignTokens.secondaryText)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -418,7 +425,7 @@ public struct CompressionView: View {
             .font(.caption2.weight(.semibold))
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
+            .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
             .foregroundStyle(.white)
     }
 
@@ -426,15 +433,15 @@ public struct CompressionView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label)
                 .font(.caption2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DesignTokens.secondaryText)
             Text(value)
                 .font(.callout.weight(.semibold))
                 .tabularDigits()
-                .foregroundStyle(tint ?? .primary)
+                .foregroundStyle(tint ?? DesignTokens.primaryText)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(DesignTokens.canvasBackground, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius))
+        .background(DesignTokens.cardSurface, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius))
         .overlay(
             RoundedRectangle(cornerRadius: DesignTokens.controlRadius)
                 .stroke(DesignTokens.hairline, lineWidth: 1)
@@ -451,15 +458,16 @@ public struct CompressionView: View {
             if viewModel.selectedCompressionIDs.isEmpty {
                 Text("Chưa chọn mục nào · \(candidatesCount) tệp có thể nén")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesignTokens.secondaryText)
                     .tabularDigits()
             } else {
                 HStack(spacing: 6) {
                     Text("Đã chọn \(viewModel.selectedCompressionIDs.count) mục")
                         .font(.callout.weight(.semibold))
+                        .foregroundStyle(DesignTokens.primaryText)
                         .tabularDigits()
                     Text("·")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DesignTokens.secondaryText)
                     Text("Ước tính giảm ~\(Formatters.fileSize(savings.savedBytes))")
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(DesignTokens.keep)
@@ -467,8 +475,9 @@ public struct CompressionView: View {
                 }
             }
 
-            Divider()
-                .frame(height: 18)
+            Rectangle()
+                .fill(DesignTokens.hairline)
+                .frame(width: 1, height: 18)
 
             Button("Chọn top 20 nặng nhất") {
                 viewModel.selectTopHeaviestCompressionCandidates(20)
@@ -491,16 +500,24 @@ public struct CompressionView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(DesignTokens.destructive)
             } else {
-                Button("Nén & Thay thế an toàn") {
+                Button {
                     showCompressConfirm = true
+                } label: {
+                    Text("Nén & Thay thế an toàn")
+                        .font(.callout.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(DesignTokens.accentGradient, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius))
+                        .foregroundStyle(Color.white)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.plain)
+                .opacity((viewModel.selectedCompressionIDs.isEmpty || viewModel.isPerformingAction) ? 0.45 : 1.0)
                 .disabled(viewModel.selectedCompressionIDs.isEmpty || viewModel.isPerformingAction)
             }
         }
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, DesignTokens.barVerticalPadding)
-        .background(.bar)
+        .background(DesignTokens.panelBackground)
     }
 
     // MARK: - Empty State
@@ -510,9 +527,10 @@ public struct CompressionView: View {
             Spacer()
             Text("Chưa có tệp nặng cần nén trong bộ lọc này")
                 .font(.title3.weight(.semibold))
+                .foregroundStyle(DesignTokens.primaryText)
             Text("Ứng dụng tự chọn các video và ảnh độ phân giải cao (≥ 1.5 MB hoặc ≥ 4 MP) để giúp bạn tiết kiệm dung lượng mà vẫn giữ nguyên kỷ niệm.")
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DesignTokens.secondaryText)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 480)
             if viewModel.compressionFilter != .all {
@@ -596,14 +614,13 @@ private struct CompressionCandidateCell: View, Equatable {
                 .clipped()
                 .opacity(isSkippedLivePhoto ? 0.60 : 1.0)
 
-                // Top overlays: selection indicator + Live Photo / Video tag
                 HStack(alignment: .top, spacing: 4) {
                     Circle()
-                        .fill(isSelected ? DesignTokens.accent : Color.black.opacity(0.38))
+                        .fill(isSelected ? DesignTokens.accent : Color.black.opacity(0.42))
                         .frame(width: 18, height: 18)
                         .overlay(
                             Circle()
-                                .stroke(Color.white.opacity(0.9), lineWidth: 1.2)
+                                .stroke(Color.white.opacity(0.92), lineWidth: 1.2)
                         )
                         .overlay {
                             if isSelected {
@@ -620,7 +637,7 @@ private struct CompressionCandidateCell: View, Equatable {
                             .font(.caption2.weight(.semibold))
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background((isSkippedLivePhoto ? DesignTokens.warning : Color.black).opacity(0.85), in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
+                            .background((isSkippedLivePhoto ? DesignTokens.warning : Color.black).opacity(0.88), in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
                             .foregroundStyle(.white)
                     } else if item.isVideo {
                         Text("Video \(Formatters.duration(item.duration))")
@@ -628,13 +645,12 @@ private struct CompressionCandidateCell: View, Equatable {
                             .tabularDigits()
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
+                            .background(.black.opacity(0.76), in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
                             .foregroundStyle(.white)
                     }
                 }
                 .padding(7)
 
-                // Bottom-right "Xem trước" text button on photos
                 VStack {
                     Spacer()
                     HStack {
@@ -648,7 +664,7 @@ private struct CompressionCandidateCell: View, Equatable {
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
                                     .background(
-                                        isPreviewing ? DesignTokens.accent : Color.black.opacity(0.74),
+                                        isPreviewing ? DesignTokens.accent : Color.black.opacity(0.76),
                                         in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius)
                                     )
                                     .foregroundStyle(.white)
@@ -661,23 +677,23 @@ private struct CompressionCandidateCell: View, Equatable {
                 }
             }
 
-            // Exact original size + estimated post-compression savings
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
                     Text(Formatters.fileSize(originalBytes))
                         .font(.caption.weight(.semibold))
+                        .foregroundStyle(DesignTokens.primaryText)
                         .tabularDigits()
                     Spacer()
                     Text(Formatters.dateOnly(item.creationDate))
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DesignTokens.secondaryText)
                         .lineLimit(1)
                         .tabularDigits()
                 }
 
                 if isSkippedLivePhoto {
                     Text("Giữ nguyên Live Photo")
-                        .font(.caption2)
+                        .font(.caption2.weight(.medium))
                         .foregroundStyle(DesignTokens.warning)
                         .lineLimit(1)
                 } else {
@@ -690,13 +706,13 @@ private struct CompressionCandidateCell: View, Equatable {
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 7)
-            .background(DesignTokens.panelBackground)
+            .background(DesignTokens.cardSurface)
         }
         .clipShape(RoundedRectangle(cornerRadius: DesignTokens.cardRadius))
         .overlay(
             RoundedRectangle(cornerRadius: DesignTokens.cardRadius)
                 .stroke(
-                    isPreviewing ? DesignTokens.accent : (isSelected ? DesignTokens.accent : DesignTokens.hairline),
+                    isPreviewing ? DesignTokens.accentViolet : (isSelected ? DesignTokens.accent : DesignTokens.hairline),
                     lineWidth: (isSelected || isPreviewing) ? 2 : 1
                 )
         )

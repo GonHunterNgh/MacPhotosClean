@@ -1378,6 +1378,159 @@ final class AnalyzerTests: XCTestCase {
         }
     }
 
+    // MARK: - v6 Anchor-Locked Face Clustering, Multi-Seed People Linker & SQLite saved_people Tests
+
+    func testClusterFaceCrops_anchorLockedPreventsABDriftAndAvatarHijack() {
+        XCTAssertEqual(VisionAnalyzerService.defaultFaceClusterThreshold, 0.40, accuracy: 1e-5)
+
+        // Adversarial drift scenario:
+        // - a1 (anchor, small bbox 0.15x0.15)
+        // - bridge (borderline distance 0.38 to a1, HUGE bbox 0.50x0.50 -> old code swapped representative to bridge!)
+        // - b1, b2 (Person B: close to bridge at 0.25, far from a1 at 0.65)
+        let a1 = FaceSample(assetID: "01-a1", faceIndex: 0, boundingBox: CGRect(x: 0.1, y: 0.1, width: 0.15, height: 0.15))
+        let bridge = FaceSample(assetID: "02-bridge", faceIndex: 0, boundingBox: CGRect(x: 0.1, y: 0.1, width: 0.50, height: 0.50))
+        let b1 = FaceSample(assetID: "03-b1", faceIndex: 0, boundingBox: CGRect(x: 0.2, y: 0.2, width: 0.25, height: 0.25))
+        let b2 = FaceSample(assetID: "04-b2", faceIndex: 0, boundingBox: CGRect(x: 0.2, y: 0.2, width: 0.28, height: 0.28))
+
+        let clusters = VisionAnalyzerService.clusterFaceCrops(
+            samples: [a1, bridge, b1, b2],
+            distances: { x, y in
+                let pair = Set([x.assetID, y.assetID])
+                if pair == Set(["01-a1", "02-bridge"]) { return 0.38 } // <= 0.40, but > 0.30 (0.75 * 0.40)
+                if pair == Set(["02-bridge", "03-b1"]) { return 0.25 }
+                if pair == Set(["02-bridge", "04-b2"]) { return 0.25 }
+                if pair == Set(["03-b1", "04-b2"]) { return 0.18 }
+                return 0.65 // a1 vs b1/b2 -> distinct people!
+            }
+        )
+
+        XCTAssertEqual(clusters.count, 2, "Person B must NOT drift into Person A's cluster through a borderline bridge")
+
+        let clusterA = clusters.first { $0.assetIDs.contains("01-a1") }
+        let clusterB = clusters.first { $0.assetIDs.contains("03-b1") }
+
+        XCTAssertNotNil(clusterA)
+        XCTAssertNotNil(clusterB)
+        XCTAssertEqual(Set(clusterA?.assetIDs ?? []), Set(["01-a1", "02-bridge"]))
+        XCTAssertEqual(
+            clusterA?.representativeAssetID,
+            "01-a1",
+            "Borderline match (> 0.75 * threshold) must NOT hijack cluster A's avatar even with a larger bounding box"
+        )
+        XCTAssertEqual(Set(clusterB?.assetIDs ?? []), Set(["03-b1", "04-b2"]))
+    }
+
+    func testMatchFaceSeeds_interactiveMultiSeedExpansionAndExcludeIncludeRules() {
+        let seedA = FaceSample(assetID: "a1", faceIndex: 0, boundingBox: CGRect(x: 0.2, y: 0.2, width: 0.2, height: 0.2))
+        let a2 = FaceSample(assetID: "a2", faceIndex: 0, boundingBox: CGRect(x: 0.2, y: 0.2, width: 0.2, height: 0.2))
+        let seedB = FaceSample(assetID: "b1", faceIndex: 0, boundingBox: CGRect(x: 0.2, y: 0.2, width: 0.2, height: 0.2))
+        let b2 = FaceSample(assetID: "b2", faceIndex: 0, boundingBox: CGRect(x: 0.2, y: 0.2, width: 0.2, height: 0.2))
+        let unrelated = FaceSample(assetID: "other", faceIndex: 0, boundingBox: CGRect(x: 0.2, y: 0.2, width: 0.2, height: 0.2))
+
+        let allSamples = [seedA, a2, seedB, b2, unrelated]
+        let distanceFn: (FaceSample, FaceSample) -> Float? = { x, y in
+            let pair = Set([x.assetID, y.assetID])
+            if pair == Set(["a1", "a2"]) { return 0.20 }
+            if pair == Set(["b1", "b2"]) { return 0.24 }
+            return 0.85 // A and B are different angles/lighting -> won't match on single seed
+        }
+
+        // Step 1: Pick [seedA] -> only A's photos match
+        let step1 = VisionAnalyzerService.matchFaceSeeds(
+            seedIDs: [seedA],
+            allSamples: allSamples,
+            distances: distanceFn,
+            threshold: 0.42
+        )
+        XCTAssertEqual(step1.map(\.assetID), ["a1", "a2"])
+        XCTAssertEqual(step1.first?.bestDistance ?? 99, 0.0, accuracy: 1e-5)
+
+        // Step 2: Link missed seedB -> [seedA, seedB] expands to union A + B!
+        let step2 = VisionAnalyzerService.matchFaceSeeds(
+            seedIDs: [seedA, seedB],
+            allSamples: allSamples,
+            distances: distanceFn,
+            threshold: 0.42
+        )
+        XCTAssertEqual(Set(step2.map(\.assetID)), Set(["a1", "a2", "b1", "b2"]))
+        // Seeds (distance 0.0) sort before non-seed matches
+        XCTAssertEqual(Set(step2.prefix(2).map(\.assetID)), Set(["a1", "b1"]))
+
+        // Step 3: Exclude a1 (even though distance is 0.0!) and manually include "manual-back-view"
+        let step3 = VisionAnalyzerService.matchFaceSeeds(
+            seedIDs: [seedA, seedB],
+            allSamples: allSamples,
+            distances: distanceFn,
+            excludedAssetIDs: ["a1"],
+            includedAssetIDs: ["manual-back-view"],
+            threshold: 0.42
+        )
+        let step3IDs = Set(step3.map(\.assetID))
+        XCTAssertFalse(step3IDs.contains("a1"), "Excluded asset must NEVER appear even with 0.0 distance")
+        XCTAssertTrue(step3IDs.contains("manual-back-view"), "Manually included asset must always appear")
+        XCTAssertEqual(step3IDs, Set(["a2", "b1", "b2", "manual-back-view"]))
+    }
+
+    func testAnalysisCacheStore_savedPeopleCRUDAndLoadAllFaceCrops() async {
+        let dbURL = Self.makeTempSQLiteURL()
+        defer { Self.cleanupTempSQLiteFiles(at: dbURL) }
+
+        let store = AnalysisCacheStore(databaseURL: dbURL)
+
+        // Persist face crops and verify loadAllFaceCrops()
+        let cropA = FaceCropRecord(boundingBox: CGRect(x: 0.1, y: 0.2, width: 0.3, height: 0.4), featurePrintData: Data([1, 2, 3]))
+        await store.upsertEntries([
+            CachedPhotoAnalysis(
+                assetID: "face-asset-1",
+                cacheVersion: VisionAnalyzerService.currentCacheVersion,
+                stage1Done: true,
+                hasFaces: true,
+                faceCrops: [cropA]
+            )
+        ])
+        let loadedCrops = await store.loadAllFaceCrops()
+        XCTAssertEqual(loadedCrops["face-asset-1"], [cropA])
+
+        // 1. Save new person group with seed A
+        let seedA = FaceSeed(assetID: "a1", faceIndex: 0, boundingBox: CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.2))
+        let seedB = FaceSeed(assetID: "b1", faceIndex: 1, boundingBox: CGRect(x: 0.4, y: 0.2, width: 0.25, height: 0.25))
+
+        var group = SavedPersonGroup(
+            id: "saved-person-1",
+            name: "Bạn gái",
+            seedFaces: [seedA],
+            includedAssetIDs: ["extra-1"],
+            excludedAssetIDs: ["wrong-1"],
+            threshold: 0.42,
+            matchedAssetIDs: ["a1", "extra-1"]
+        )
+        await store.savePersonGroup(group)
+
+        let afterCreate = await store.loadSavedPeople()
+        XCTAssertEqual(afterCreate.count, 1)
+        XCTAssertEqual(afterCreate.first?.name, "Bạn gái")
+        XCTAssertEqual(afterCreate.first?.seedFaces, [seedA])
+        XCTAssertEqual(afterCreate.first?.includedAssetIDs, ["extra-1"])
+        XCTAssertEqual(afterCreate.first?.excludedAssetIDs, ["wrong-1"])
+
+        // 2. Update existing group adding seed B (A -> A+B)
+        group.seedFaces.append(seedB)
+        group.name = "Em yêu"
+        group.matchedAssetIDs = ["a1", "b1", "extra-1"]
+        await store.savePersonGroup(group)
+
+        let afterUpdate = await store.loadSavedPeople()
+        XCTAssertEqual(afterUpdate.count, 1)
+        XCTAssertEqual(afterUpdate.first?.name, "Em yêu")
+        XCTAssertEqual(afterUpdate.first?.seedFaces, [seedA, seedB])
+        XCTAssertEqual(afterUpdate.first?.matchedAssetIDs, ["a1", "b1", "extra-1"])
+
+        // 3. Delete group
+        await store.deletePersonGroup(id: "saved-person-1")
+        let afterDelete = await store.loadSavedPeople()
+        XCTAssertTrue(afterDelete.isEmpty)
+    }
+
     func testAnalyze_emptyInputReturnsCleanEmptyResult() async {
         let service = VisionAnalyzerService()
         let result = await service.analyze(

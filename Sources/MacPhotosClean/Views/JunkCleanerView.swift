@@ -196,7 +196,7 @@ public struct JunkCleanerView: View {
         }
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, DesignTokens.barVerticalPadding)
-        .background(DesignTokens.panelBackground.opacity(0.6))
+        .background(DesignTokens.panelBackground)
     }
 
     // MARK: - Empty States
@@ -410,7 +410,7 @@ private struct JunkTileView: View, Equatable {
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 7)
-            .background(DesignTokens.panelBackground)
+            .background(DesignTokens.cardSurface)
         }
         .clipShape(RoundedRectangle(cornerRadius: DesignTokens.cardRadius))
         .overlay(

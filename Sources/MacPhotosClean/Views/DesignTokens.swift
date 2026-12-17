@@ -1,34 +1,113 @@
 import SwiftUI
 @preconcurrency import AppKit
 
-/// Shared visual tokens for MacPhotosClean (Operate mode: calm, native macOS surfaces, restrained chrome).
+/// High-Contrast Modern macOS Studio palette & shared UI components for MacPhotosClean.
 public enum DesignTokens {
-    // MARK: - Layered Surfaces
-    public static let canvasBackground = Color(nsColor: .windowBackgroundColor)
-    public static let panelBackground = Color(nsColor: .controlBackgroundColor)
-    public static let elevatedBackground = Color(nsColor: .underPageBackgroundColor)
-    public static let hairline = Color(nsColor: .separatorColor).opacity(0.6)
+    // MARK: - Adaptive Color Helper
 
-    // MARK: - Unified Radii
-    public static let cardRadius: CGFloat = 8
-    public static let controlRadius: CGFloat = 6
+    private static func adaptive(light: (CGFloat, CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat, CGFloat)) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let c = isDark ? dark : light
+            return NSColor(srgbRed: c.0 / 255.0, green: c.1 / 255.0, blue: c.2 / 255.0, alpha: c.3)
+        })
+    }
+
+    // MARK: - Layered Studio Surfaces (High Contrast in Light & Dark)
+
+    /// Main content canvas: Dark #0F1117 | Light #FFFFFF
+    public static let canvasBackground = adaptive(
+        light: (255, 255, 255, 1.0),
+        dark: (15, 17, 23, 1.0)
+    )
+
+    /// Left sidebar & secondary rail: Dark #161923 | Light #F1F4F9
+    public static let sidebarBackground = adaptive(
+        light: (241, 244, 249, 1.0),
+        dark: (22, 25, 35, 1.0)
+    )
+
+    /// Toolbars & flat control bands: Dark #161923 | Light #F4F6FA
+    public static let panelBackground = adaptive(
+        light: (244, 246, 250, 1.0),
+        dark: (22, 25, 35, 1.0)
+    )
+
+    /// Elevated card surface: Dark #1D2130 | Light #F7F9FC
+    public static let cardSurface = adaptive(
+        light: (247, 249, 252, 1.0),
+        dark: (29, 33, 48, 1.0)
+    )
+
+    /// Alias kept for elevated containers
+    public static let elevatedBackground = cardSurface
+
+    /// Crisp structural border: Dark white 10% | Light #D8DEE9
+    public static let hairline = adaptive(
+        light: (216, 222, 233, 1.0),
+        dark: (255, 255, 255, 0.10)
+    )
+
+    // MARK: - High-Contrast Typography Colors
+
+    /// Primary ink: Dark #F4F6FA | Light #111827
+    public static let primaryText = adaptive(
+        light: (17, 24, 39, 1.0),
+        dark: (244, 246, 250, 1.0)
+    )
+
+    /// Crisp secondary ink (never muddy): Dark #A0A8BE | Light #4B5563
+    public static let secondaryText = adaptive(
+        light: (75, 85, 99, 1.0),
+        dark: (160, 168, 190, 1.0)
+    )
+
+    /// Subtle muted caption ink
+    public static let tertiaryText = adaptive(
+        light: (107, 114, 128, 1.0),
+        dark: (122, 131, 156, 1.0)
+    )
+
+    // MARK: - Vibrant Modern Studio Accents
+
+    /// Primary Indigo #5B5BF6
+    public static let accent = Color(red: 91.0 / 255.0, green: 91.0 / 255.0, blue: 246.0 / 255.0)
+    /// Secondary Violet #7C5CFF
+    public static let accentViolet = Color(red: 124.0 / 255.0, green: 92.0 / 255.0, blue: 255.0 / 255.0)
+
+    /// Hero Indigo-Violet gradient for active sidebar tabs & primary Studio CTAs
+    public static let accentGradient = LinearGradient(
+        colors: [accent, accentViolet],
+        startPoint: .topLeading,
+        endPoint: .bottomTrailing
+    )
+
+    /// Emerald #16A34A for Kept / Success
+    public static let keep = Color(red: 22.0 / 255.0, green: 163.0 / 255.0, blue: 74.0 / 255.0)
+    /// Rose-Red #E11D48 for Destructive / Delete
+    public static let destructive = Color(red: 225.0 / 255.0, green: 29.0 / 255.0, blue: 72.0 / 255.0)
+    /// Amber #D97706 for Warnings / Recommended
+    public static let warning = Color(red: 217.0 / 255.0, green: 119.0 / 255.0, blue: 6.0 / 255.0)
+    /// Pink-Rose #EC4899 for Favorites / Picks
+    public static let favorite = Color(red: 236.0 / 255.0, green: 72.0 / 255.0, blue: 153.0 / 255.0)
+
+    public static let mutedTagBackground = adaptive(
+        light: (226, 232, 240, 0.85),
+        dark: (255, 255, 255, 0.08)
+    )
+
+    // MARK: - Unified Radii & Spacing
+
+    public static let cardRadius: CGFloat = 10
+    public static let controlRadius: CGFloat = 7
     public static let tagRadius: CGFloat = 5
-
-    // MARK: - Restrained Semantic Accents
-    public static let accent = Color.accentColor
-    public static let keep = Color(red: 0.16, green: 0.62, blue: 0.34)
-    public static let destructive = Color(red: 0.82, green: 0.24, blue: 0.24)
-    public static let warning = Color(red: 0.80, green: 0.50, blue: 0.10)
-    public static let favorite = Color(red: 0.84, green: 0.26, blue: 0.42)
-    public static let mutedTagBackground = Color.secondary.opacity(0.11)
-
-    // MARK: - Spacing & Sizing
     public static let barHorizontalPadding: CGFloat = 16
-    public static let barVerticalPadding: CGFloat = 9
+    public static let barVerticalPadding: CGFloat = 10
     public static let gridSpacing: CGFloat = 10
     public static let thumbnailTargetSize = CGSize(width: 240, height: 240)
 
-    /// Strips any decorative emoji symbols so UI pills stay clean and quiet.
+    // MARK: - Tag Helpers
+
     public static func cleanTag(_ raw: String) -> String {
         let filtered = raw.unicodeScalars.filter { scalar in
             !scalar.properties.isEmojiPresentation && scalar.value != 0x26A0 && scalar.value != 0xFE0F
@@ -51,7 +130,53 @@ public enum DesignTokens {
     }
 }
 
-/// Quiet, flat text-only filter chip matching native macOS restraint.
+// MARK: - Studio Components
+
+/// Crisp Studio section label for sidebar and workspace headers.
+public struct StudioSectionHeader: View {
+    public let title: String
+
+    public init(_ title: String) {
+        self.title = title
+    }
+
+    public var body: some View {
+        Text(title.uppercased())
+            .font(.system(size: 10, weight: .bold))
+            .tracking(0.8)
+            .foregroundStyle(DesignTokens.tertiaryText)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// High-contrast Studio pill badge.
+public struct StudioBadge: View {
+    public let text: String
+    public let tint: Color
+    public let filled: Bool
+
+    public init(_ text: String, tint: Color = DesignTokens.accent, filled: Bool = false) {
+        self.text = text
+        self.tint = tint
+        self.filled = filled
+    }
+
+    public var body: some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .monospacedDigit()
+            .lineLimit(1)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(
+                filled ? tint : tint.opacity(0.15),
+                in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius)
+            )
+            .foregroundStyle(filled ? Color.white : tint)
+    }
+}
+
+/// Crisp, flat text-only filter chip using the Studio palette.
 public struct QuietFilterChip: View {
     public let title: String
     public let count: Int?
@@ -69,20 +194,25 @@ public struct QuietFilterChip: View {
         Button(action: action) {
             HStack(spacing: 5) {
                 Text(title)
-                    .font(.caption.weight(isSelected ? .semibold : .regular))
+                    .font(.caption.weight(isSelected ? .semibold : .medium))
                 if let count {
                     Text("\(count)")
-                        .font(.caption2.monospacedDigit().weight(.medium))
-                        .foregroundStyle(isSelected ? Color.white.opacity(0.85) : Color.secondary)
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(isSelected ? Color.white.opacity(0.9) : DesignTokens.secondaryText)
                 }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(
-                isSelected ? DesignTokens.accent : DesignTokens.panelBackground,
-                in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius)
-            )
-            .foregroundStyle(isSelected ? .white : .primary)
+            .background {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: DesignTokens.controlRadius)
+                        .fill(DesignTokens.accentGradient)
+                } else {
+                    RoundedRectangle(cornerRadius: DesignTokens.controlRadius)
+                        .fill(DesignTokens.cardSurface)
+                }
+            }
+            .foregroundStyle(isSelected ? Color.white : DesignTokens.primaryText)
             .overlay(
                 RoundedRectangle(cornerRadius: DesignTokens.controlRadius)
                     .stroke(isSelected ? Color.clear : DesignTokens.hairline, lineWidth: 1)
@@ -92,21 +222,17 @@ public struct QuietFilterChip: View {
     }
 }
 
-/// Quiet neutral placeholder for thumbnails while decoding (no spinning ProgressView on every cell).
+/// Neutral Studio skeleton placeholder for thumbnails while decoding.
 public struct QuietSkeletonTile: View {
     public init() {}
 
     public var body: some View {
         Rectangle()
-            .fill(DesignTokens.panelBackground)
-            .overlay(
-                Rectangle()
-                    .fill(Color.primary.opacity(0.035))
-            )
+            .fill(DesignTokens.cardSurface)
     }
 }
 
-/// Quiet text-only tag badge for AI quality signals.
+/// Crisp text-only tag badge for AI quality signals.
 public struct QuietTagPill: View {
     public let rawTag: String
 
@@ -121,13 +247,13 @@ public struct QuietTagPill: View {
 
         let fg: Color = isSevere
             ? DesignTokens.destructive
-            : (isWarning ? DesignTokens.warning : .secondary)
+            : (isWarning ? DesignTokens.warning : DesignTokens.secondaryText)
         let bg: Color = isSevere
-            ? DesignTokens.destructive.opacity(0.12)
-            : (isWarning ? DesignTokens.warning.opacity(0.12) : DesignTokens.mutedTagBackground)
+            ? DesignTokens.destructive.opacity(0.16)
+            : (isWarning ? DesignTokens.warning.opacity(0.16) : DesignTokens.mutedTagBackground)
 
         Text(label)
-            .font(.caption2.weight(isWarning ? .semibold : .regular))
+            .font(.caption2.weight(isWarning ? .semibold : .medium))
             .lineLimit(1)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)

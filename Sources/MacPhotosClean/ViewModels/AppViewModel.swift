@@ -5,9 +5,10 @@ import MacPhotosCore
 
 public enum AppTab: String, CaseIterable, Identifiable, Sendable {
     case library
+    case people
+    case visualSearch
     case junk
     case similar
-    case visualSearch
     case compression
     case storyPicker
 
@@ -16,9 +17,10 @@ public enum AppTab: String, CaseIterable, Identifiable, Sendable {
     public var title: String {
         switch self {
         case .library: return "Thư viện"
+        case .people: return "Chọn People"
+        case .visualSearch: return "Tìm ảnh tương tự"
         case .junk: return "Dọn rác"
         case .similar: return "Ảnh tương tự"
-        case .visualSearch: return "Tìm ảnh tương tự"
         case .compression: return "Nén & Tiết kiệm"
         case .storyPicker: return "Chọn ảnh & Video"
         }
@@ -27,9 +29,10 @@ public enum AppTab: String, CaseIterable, Identifiable, Sendable {
     public var systemImage: String {
         switch self {
         case .library: return "photo.on.rectangle"
+        case .people: return "person.2.crop.square.stack"
+        case .visualSearch: return "magnifyingglass"
         case .junk: return "trash"
         case .similar: return "square.stack.3d.up"
-        case .visualSearch: return "magnifyingglass"
         case .compression: return "arrow.down.right.and.arrow.up.left"
         case .storyPicker: return "film.stack"
         }
@@ -252,6 +255,7 @@ public final class AppViewModel {
     @ObservationIgnored private var inFlightThumbnails: [String: Task<NSImage?, Never>] = [:]
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var visualSearchTask: Task<[VisualSearchMatch], Never>?
+    @ObservationIgnored private var peopleMatchTask: Task<[VisualSearchMatch], Never>?
     @ObservationIgnored private var compressionTask: Task<Void, Never>?
     @ObservationIgnored private var videoExportTask: Task<Void, Never>?
     @ObservationIgnored private var toastDismissTask: Task<Void, Never>?
@@ -259,6 +263,7 @@ public final class AppViewModel {
     @ObservationIgnored private var isAdjustingScopeInternally = false
     @ObservationIgnored private var similarLastClickedByGroup: [UUID: String] = [:]
     @ObservationIgnored private var didLoadExactCompressionSizes = false
+    @ObservationIgnored private var cachedFaceCropsByAsset: [String: [FaceCropRecord]] = [:]
 
     // MARK: - Auth & Configuration
     public var authStatus: PhotoAuthStatus = .notDetermined
@@ -279,17 +284,44 @@ public final class AppViewModel {
     public var totalScannedCount: Int = 0
     public var lastScanDuration: Double?
 
-    // MARK: - Library Browser Tab
+    // MARK: - Library Browser Tab (0ms cached filtering)
     public var allPhotos: [PhotoItem] = []
     public var personClusters: [PersonCluster] = []
+    public var cachedFilteredLibraryPhotos: [PhotoItem] = []
     public var selectedLibraryIDs: Set<String> = []
     public var libraryLastClickedID: String?
-    public var librarySubMode: LibrarySubMode = .all
-    public var selectedCategory: PhotoCategory?
-    public var selectedPersonID: String?
-    public var librarySort: LibrarySort = .newest
-    public var libraryVideosOnly: Bool = false
-    public var libraryUnfavoritedOnly: Bool = false
+    public var librarySubMode: LibrarySubMode = .all {
+        didSet { if oldValue != librarySubMode { rebuildFilteredLibraryPhotos() } }
+    }
+    public var selectedCategory: PhotoCategory? {
+        didSet { if oldValue != selectedCategory { rebuildFilteredLibraryPhotos() } }
+    }
+    public var selectedPersonID: String? {
+        didSet { if oldValue != selectedPersonID { rebuildFilteredLibraryPhotos() } }
+    }
+    public var librarySort: LibrarySort = .newest {
+        didSet { if oldValue != librarySort { rebuildFilteredLibraryPhotos() } }
+    }
+    public var libraryVideosOnly: Bool = false {
+        didSet { if oldValue != libraryVideosOnly { rebuildFilteredLibraryPhotos() } }
+    }
+    public var libraryUnfavoritedOnly: Bool = false {
+        didSet { if oldValue != libraryUnfavoritedOnly { rebuildFilteredLibraryPhotos() } }
+    }
+
+    // MARK: - Interactive People Linker ("Chọn People": A -> A+B -> A+B+C)
+    public var savedPeople: [SavedPersonGroup] = []
+    public var allFaceCandidates: [FaceCandidateCard] = []
+    public var isLoadingFaceCandidates: Bool = false
+    public var activePersonGroupID: String?
+    public var activePersonName: String = ""
+    public var activePersonSeeds: [FaceSeed] = []
+    public var activePersonIncludedIDs: Set<String> = []
+    public var activePersonExcludedIDs: Set<String> = []
+    public var activePersonThreshold: Float = 0.42
+    public var activePersonMatches: [VisualSearchMatch] = []
+    public var unmatchedPhotosWithFaces: [PhotoItem] = []
+    public var isMatchingPeople: Bool = false
 
     // MARK: - Junk Tab
     public var junkItems: [JunkItem] = []
@@ -463,9 +495,44 @@ public final class AppViewModel {
         return trimmed.isEmpty ? "Best Moments" : trimmed
     }
 
-    // MARK: Library Computed
+    /// Saved custom people appear FIRST (with exact user-linked matches & names), followed by auto-detected micro-clusters.
+    public var effectivePersonClusters: [PersonCluster] {
+        var combined: [PersonCluster] = []
+        var savedIDs: Set<String> = []
+        let validPhotoIDs = Set(allPhotos.map(\.id))
+
+        for group in savedPeople {
+            guard let firstSeed = group.seedFaces.first else { continue }
+            let matched = validPhotoIDs.isEmpty
+                ? group.matchedAssetIDs
+                : group.matchedAssetIDs.filter { validPhotoIDs.contains($0) }
+            let assetList = matched.isEmpty ? Array(Set(group.seedFaces.map(\.assetID))) : matched
+            let clusterID = "saved_\(group.id)"
+            savedIDs.insert(clusterID)
+            combined.append(
+                PersonCluster(
+                    id: clusterID,
+                    displayName: group.name,
+                    representativeAssetID: firstSeed.assetID,
+                    representativeFaceBox: firstSeed.cgRect,
+                    assetIDs: assetList
+                )
+            )
+        }
+
+        for cluster in personClusters where !savedIDs.contains(cluster.id) {
+            combined.append(cluster)
+        }
+        return combined
+    }
+
+    // MARK: Library Computed (0ms Cached)
 
     public var filteredLibraryPhotos: [PhotoItem] {
+        cachedFilteredLibraryPhotos
+    }
+
+    public func rebuildFilteredLibraryPhotos() {
         var result = allPhotos
 
         switch librarySubMode {
@@ -482,7 +549,7 @@ public final class AppViewModel {
             }
         case .people:
             if let personID = selectedPersonID,
-               let cluster = personClusters.first(where: { $0.id == personID }) {
+               let cluster = effectivePersonClusters.first(where: { $0.id == personID }) {
                 let idSet = Set(cluster.assetIDs)
                 result = result.filter { idSet.contains($0.id) }
             }
@@ -504,7 +571,7 @@ public final class AppViewModel {
             result.sort { exactFileSize(for: $0) > exactFileSize(for: $1) }
         }
 
-        return result
+        cachedFilteredLibraryPhotos = result
     }
 
     public func libraryCount(for category: PhotoCategory) -> Int {
@@ -728,15 +795,18 @@ public final class AppViewModel {
         async let fetchedAlbums = photoLibrary.fetchAlbums()
         async let fetchedEmptyAlbums = photoLibrary.fetchEmptyAlbums()
         async let loadedStats = cacheStore.stats()
+        async let loadedSavedPeople = cacheStore.loadSavedPeople()
 
-        let (loadedAlbums, loadedEmptyAlbums, fetchedStats) = await (
+        let (loadedAlbums, loadedEmptyAlbums, fetchedStats, restoredSavedPeople) = await (
             fetchedAlbums,
             fetchedEmptyAlbums,
-            loadedStats
+            loadedStats,
+            loadedSavedPeople
         )
         self.albums = loadedAlbums
         self.emptyAlbums = loadedEmptyAlbums
         self.cacheStats = fetchedStats
+        self.savedPeople = restoredSavedPeople
 
         if case .album(let savedID, _) = selectedScope {
             isAdjustingScopeInternally = true
@@ -749,7 +819,6 @@ public final class AppViewModel {
             persistScanPreferences()
         }
 
-        // Load existing picked album contents if present on startup
         if storyPickedIDs.isEmpty,
            let existingPickedAlbum = loadedAlbums.first(where: { $0.title == effectivePickedAlbumName }) {
             let items = await photoLibrary.fetchAssets(
@@ -775,6 +844,8 @@ public final class AppViewModel {
     public func clearAnalysisCache() async {
         guard !isScanning, !isPerformingAction else { return }
         await cacheStore.clearAll()
+        cachedFaceCropsByAsset.removeAll()
+        allFaceCandidates.removeAll()
         await refreshCacheStats()
         showToast("Đã xóa bộ nhớ đệm phân tích ảnh.")
     }
@@ -846,7 +917,7 @@ public final class AppViewModel {
     public func faceThumbnail(
         for assetID: String,
         faceBox: CGRect,
-        targetSize: CGSize = CGSize(width: 140, height: 140)
+        targetSize: CGSize = CGSize(width: 220, height: 220)
     ) async -> NSImage? {
         let boxKey = String(
             format: "face_%@_%.2f_%.2f_%.2f_%.2f",
@@ -860,7 +931,7 @@ public final class AppViewModel {
             return cached
         }
 
-        guard let cgImage = await photoLibrary.loadCGImage(assetID: assetID, targetSize: CGSize(width: 480, height: 480)) else {
+        guard let cgImage = await photoLibrary.loadCGImage(assetID: assetID, targetSize: CGSize(width: 512, height: 512)) else {
             return await thumbnail(for: assetID, targetSize: targetSize)
         }
 
@@ -931,6 +1002,7 @@ public final class AppViewModel {
                     self.lastScanDuration = 0
                     self.allPhotos = []
                     self.personClusters = []
+                    self.rebuildFilteredLibraryPhotos()
                     self.selectedLibraryIDs = []
                     self.compressionCandidates = []
                     self.selectedCompressionIDs = []
@@ -981,6 +1053,10 @@ public final class AppViewModel {
                 self.applyScanResult(result, fallbackAssets: assets)
             }
             await self.refreshCacheStats()
+            await self.refreshSavedPeopleMatchesIfNeeded()
+            if self.selectedTab == .people {
+                await self.loadFaceCandidatesIfNeeded(forceReload: true)
+            }
             if self.selectedTab == .compression {
                 await self.loadCompressionCandidatesIfNeeded()
             }
@@ -1008,12 +1084,13 @@ public final class AppViewModel {
         personClusters = result.personClusters
         selectedLibraryIDs = []
         libraryLastClickedID = nil
-        if let personID = selectedPersonID, !personClusters.contains(where: { $0.id == personID }) {
+        if let personID = selectedPersonID, !effectivePersonClusters.contains(where: { $0.id == personID }) {
             selectedPersonID = nil
         }
-        storySelectedPersonIDs.formIntersection(Set(personClusters.map(\.id)))
+        storySelectedPersonIDs.formIntersection(Set(effectivePersonClusters.map(\.id)))
+        rebuildFilteredLibraryPhotos()
+        rebuildUnmatchedPhotosWithFaces()
 
-        // Enrich already-picked story photos with fresh Vision scores/breakdowns
         if !storyPickedIDs.isEmpty {
             let byID = Dictionary(uniqueKeysWithValues: scannedList.map { ($0.id, $0) })
             let refreshed = storyPickedPhotos.map { byID[$0.id] ?? $0 }
@@ -1044,7 +1121,6 @@ public final class AppViewModel {
         }
         keptSelectionByGroup = initialKeepMap
 
-        // Warm first batch of thumbnails for instant perceived scroll speed
         let warmIDs = Array(scannedList.prefix(80).map(\.id))
         prefetchThumbnails(assetIDs: warmIDs)
 
@@ -1061,10 +1137,336 @@ public final class AppViewModel {
         }
     }
 
+    // MARK: - Interactive People Linker ("Chọn People": A -> A+B -> A+B+C)
+
+    public func openPeopleStudio(initialClusterID: String? = nil) {
+        selectedTab = .people
+        Task {
+            await loadFaceCandidatesIfNeeded(forceReload: false)
+            if let clusterID = initialClusterID {
+                if clusterID.hasPrefix("saved_"),
+                   let group = savedPeople.first(where: { "saved_\($0.id)" == clusterID }) {
+                    await startPersonBuilder(fromSaved: group)
+                } else if let cluster = personClusters.first(where: { $0.id == clusterID }) {
+                    let seed = FaceSeed(
+                        assetID: cluster.representativeAssetID,
+                        faceIndex: 0,
+                        boundingBox: cluster.representativeFaceBox
+                    )
+                    await startPersonBuilder(with: seed, initialName: cluster.displayName)
+                }
+            }
+        }
+    }
+
+    public func loadFaceCandidatesIfNeeded(forceReload: Bool = false) async {
+        guard isAuthorized else { return }
+        if !forceReload && !allFaceCandidates.isEmpty && !cachedFaceCropsByAsset.isEmpty {
+            rebuildUnmatchedPhotosWithFaces()
+            return
+        }
+
+        isLoadingFaceCandidates = true
+        defer { isLoadingFaceCandidates = false }
+
+        async let loadedCrops = cacheStore.loadAllFaceCrops()
+        async let loadedSaved = cacheStore.loadSavedPeople()
+        let (cropsByAsset, restoredSaved) = await (loadedCrops, loadedSaved)
+
+        cachedFaceCropsByAsset = cropsByAsset
+        savedPeople = restoredSaved
+
+        let validAssetIDs = allPhotos.isEmpty ? Set(cropsByAsset.keys) : Set(allPhotos.map(\.id))
+        var cards: [FaceCandidateCard] = []
+        var representedAssetIDs: Set<String> = []
+
+        // 1. Add micro-clusters first (sorted by photo count descending)
+        for cluster in personClusters {
+            let crops = cropsByAsset[cluster.representativeAssetID] ?? []
+            let matchedFaceIndex = bestMatchingFaceIndex(for: cluster.representativeFaceBox, in: crops)
+            let box = crops.indices.contains(matchedFaceIndex) ? crops[matchedFaceIndex].boundingBox : cluster.representativeFaceBox
+            let seed = FaceSeed(assetID: cluster.representativeAssetID, faceIndex: matchedFaceIndex, boundingBox: box)
+            cards.append(
+                FaceCandidateCard(
+                    seed: seed,
+                    photoCount: cluster.photoCount,
+                    sourceClusterID: cluster.id,
+                    displayLabel: cluster.displayName
+                )
+            )
+            representedAssetIDs.formUnion(cluster.assetIDs)
+        }
+
+        // 2. Add ungrouped solo faces so users can ALWAYS pick/link missed photos (A -> A+B -> A+B+C)
+        let soloPhotos = allPhotos.filter { item in
+            !item.isVideo
+                && !representedAssetIDs.contains(item.id)
+                && !(cropsByAsset[item.id] ?? []).isEmpty
+        }
+        var soloCounter = 1
+        for photo in soloPhotos.prefix(160) {
+            guard validAssetIDs.contains(photo.id), let crops = cropsByAsset[photo.id] else { continue }
+            for (faceIdx, crop) in crops.enumerated() {
+                let seed = FaceSeed(assetID: photo.id, faceIndex: faceIdx, boundingBox: crop.boundingBox)
+                cards.append(
+                    FaceCandidateCard(
+                        seed: seed,
+                        photoCount: 1,
+                        sourceClusterID: nil,
+                        displayLabel: "Mặt lẻ #\(soloCounter)"
+                    )
+                )
+                soloCounter += 1
+            }
+        }
+
+        allFaceCandidates = cards
+        rebuildUnmatchedPhotosWithFaces()
+        rebuildFilteredLibraryPhotos()
+    }
+
+    private func bestMatchingFaceIndex(for box: CGRect, in crops: [FaceCropRecord]) -> Int {
+        guard !crops.isEmpty else { return 0 }
+        var bestIdx = 0
+        var bestDiff = CGFloat.greatestFiniteMagnitude
+        for (idx, crop) in crops.enumerated() {
+            let diff = abs(crop.boundingBox.origin.x - box.origin.x)
+                + abs(crop.boundingBox.origin.y - box.origin.y)
+                + abs(crop.boundingBox.width - box.width)
+                + abs(crop.boundingBox.height - box.height)
+            if diff < bestDiff {
+                bestDiff = diff
+                bestIdx = idx
+            }
+        }
+        return bestIdx
+    }
+
+    public func startNewPersonBuilder() {
+        peopleMatchTask?.cancel()
+        activePersonGroupID = nil
+        activePersonName = ""
+        activePersonSeeds = []
+        activePersonIncludedIDs = []
+        activePersonExcludedIDs = []
+        activePersonThreshold = 0.42
+        activePersonMatches = []
+        rebuildUnmatchedPhotosWithFaces()
+    }
+
+    public func startPersonBuilder(with seed: FaceSeed, initialName: String = "") async {
+        activePersonGroupID = nil
+        activePersonName = initialName
+        activePersonSeeds = [seed]
+        activePersonIncludedIDs = [seed.assetID]
+        activePersonExcludedIDs = []
+        activePersonThreshold = 0.42
+        await recomputeActivePersonMatches()
+    }
+
+    public func startPersonBuilder(fromSaved group: SavedPersonGroup) async {
+        activePersonGroupID = group.id
+        activePersonName = group.name
+        activePersonSeeds = group.seedFaces
+        activePersonIncludedIDs = Set(group.includedAssetIDs)
+        activePersonExcludedIDs = Set(group.excludedAssetIDs)
+        activePersonThreshold = group.threshold
+        await recomputeActivePersonMatches()
+    }
+
+    public func linkSeedToActivePerson(_ seed: FaceSeed) async {
+        if activePersonSeeds.isEmpty {
+            await startPersonBuilder(with: seed)
+            return
+        }
+        if !activePersonSeeds.contains(where: { $0.id == seed.id }) {
+            activePersonSeeds.append(seed)
+        }
+        activePersonExcludedIDs.remove(seed.assetID)
+        activePersonIncludedIDs.insert(seed.assetID)
+        await recomputeActivePersonMatches()
+        showToast("Đã liên kết thêm mẫu mặt mới — nhóm hiện có \(activePersonMatches.count) ảnh.")
+    }
+
+    public func linkPhotoToActivePerson(assetID: String) async {
+        if cachedFaceCropsByAsset.isEmpty {
+            cachedFaceCropsByAsset = await cacheStore.loadAllFaceCrops()
+        }
+        activePersonExcludedIDs.remove(assetID)
+        activePersonIncludedIDs.insert(assetID)
+
+        if let crops = cachedFaceCropsByAsset[assetID], !crops.isEmpty {
+            // Pick largest face crop in that photo as the new seed B
+            let largestIndex = crops.enumerated().max { lhs, rhs in
+                (lhs.element.boundingBox.width * lhs.element.boundingBox.height)
+                    < (rhs.element.boundingBox.width * rhs.element.boundingBox.height)
+            }?.offset ?? 0
+            let seed = FaceSeed(
+                assetID: assetID,
+                faceIndex: largestIndex,
+                boundingBox: crops[largestIndex].boundingBox
+            )
+            if !activePersonSeeds.contains(where: { $0.id == seed.id }) {
+                activePersonSeeds.append(seed)
+            }
+        }
+
+        await recomputeActivePersonMatches()
+        showToast("Đã liên kết thêm mẫu mặt mới — nhóm hiện có \(activePersonMatches.count) ảnh.")
+    }
+
+    public func removeSeedFromActivePerson(_ seed: FaceSeed) async {
+        activePersonSeeds.removeAll { $0.id == seed.id }
+        if activePersonSeeds.isEmpty {
+            activePersonMatches = []
+            rebuildUnmatchedPhotosWithFaces()
+            return
+        }
+        await recomputeActivePersonMatches()
+    }
+
+    public func excludePhotoFromActivePerson(assetID: String) async {
+        activePersonExcludedIDs.insert(assetID)
+        activePersonIncludedIDs.remove(assetID)
+        activePersonSeeds.removeAll { $0.assetID == assetID }
+        activePersonMatches.removeAll { $0.id == assetID }
+        rebuildUnmatchedPhotosWithFaces()
+        if !activePersonSeeds.isEmpty {
+            await recomputeActivePersonMatches()
+        }
+        showToast("Đã loại ảnh khỏi nhóm người này.")
+    }
+
+    public func updateActivePersonThreshold(_ newThreshold: Float) async {
+        let clamped = min(max(newThreshold, 0.25), 0.58)
+        activePersonThreshold = clamped
+        guard !activePersonSeeds.isEmpty else { return }
+        await recomputeActivePersonMatches()
+    }
+
+    public func recomputeActivePersonMatches() async {
+        peopleMatchTask?.cancel()
+        guard !activePersonSeeds.isEmpty else {
+            activePersonMatches = []
+            rebuildUnmatchedPhotosWithFaces()
+            return
+        }
+
+        let candidates = allPhotos.filter { !$0.isVideo }
+        let seeds = activePersonSeeds
+        let excluded = activePersonExcludedIDs
+        let included = activePersonIncludedIDs
+        let threshold = activePersonThreshold
+        let visionAnalyzer = analyzer
+
+        isMatchingPeople = true
+        let task = Task<[VisualSearchMatch], Never> {
+            await visionAnalyzer.matchPhotosForFaceSeeds(
+                seedFaces: seeds,
+                candidates: candidates,
+                excludedAssetIDs: excluded,
+                includedAssetIDs: included,
+                threshold: threshold
+            )
+        }
+        peopleMatchTask = task
+        let matches = await task.value
+        guard !Task.isCancelled else { return }
+
+        activePersonMatches = matches
+        isMatchingPeople = false
+        rebuildUnmatchedPhotosWithFaces()
+    }
+
+    public func saveActivePersonGroup() async {
+        guard !activePersonSeeds.isEmpty else {
+            showToast("Hãy chọn ít nhất 1 khuôn mặt mẫu trước khi lưu.")
+            return
+        }
+
+        let trimmedName = activePersonName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = trimmedName.isEmpty ? "Người #\(savedPeople.count + 1)" : trimmedName
+        activePersonName = finalName
+
+        let groupID = activePersonGroupID ?? UUID().uuidString
+        let matchedIDs = activePersonMatches.map(\.id)
+        let group = SavedPersonGroup(
+            id: groupID,
+            name: finalName,
+            seedFaces: activePersonSeeds,
+            includedAssetIDs: Array(activePersonIncludedIDs),
+            excludedAssetIDs: Array(activePersonExcludedIDs),
+            threshold: activePersonThreshold,
+            matchedAssetIDs: matchedIDs
+        )
+
+        await cacheStore.savePersonGroup(group)
+        activePersonGroupID = groupID
+        savedPeople = await cacheStore.loadSavedPeople()
+        rebuildFilteredLibraryPhotos()
+        showToast("Đã lưu nhóm \"\(finalName)\" (\(group.seedFaces.count) mẫu mặt · \(matchedIDs.count) ảnh).")
+    }
+
+    public func deleteSavedPersonGroup(id: String) async {
+        await cacheStore.deletePersonGroup(id: id)
+        savedPeople.removeAll { $0.id == id }
+        if activePersonGroupID == id {
+            startNewPersonBuilder()
+        }
+        if selectedPersonID == "saved_\(id)" {
+            selectedPersonID = nil
+        }
+        storySelectedPersonIDs.remove("saved_\(id)")
+        rebuildFilteredLibraryPhotos()
+        showToast("Đã xóa nhóm người đã lưu.")
+    }
+
+    public func sendActivePersonMatchesToStoryPicker() {
+        let ids = activePersonMatches.map(\.id)
+        guard !ids.isEmpty else {
+            showToast("Chưa có ảnh khớp nào để đưa sang Chọn ảnh & Video.")
+            return
+        }
+        addPhotosToStoryPick(ids)
+        selectedTab = .storyPicker
+    }
+
+    private func rebuildUnmatchedPhotosWithFaces() {
+        let matchedSet = Set(activePersonMatches.map(\.id))
+        let excludedSet = activePersonExcludedIDs
+        let faceAssetSet = Set(cachedFaceCropsByAsset.compactMap { $0.value.isEmpty ? nil : $0.key })
+
+        unmatchedPhotosWithFaces = allPhotos.filter { item in
+            guard !item.isVideo else { return false }
+            guard !matchedSet.contains(item.id), !excludedSet.contains(item.id) else { return false }
+            return item.hasFaces || faceAssetSet.contains(item.id)
+        }
+    }
+
+    private func refreshSavedPeopleMatchesIfNeeded() async {
+        guard !savedPeople.isEmpty, !allPhotos.isEmpty else { return }
+        let candidates = allPhotos.filter { !$0.isVideo }
+        var updatedList: [SavedPersonGroup] = []
+        for var group in savedPeople {
+            let matches = await analyzer.matchPhotosForFaceSeeds(
+                seedFaces: group.seedFaces,
+                candidates: candidates,
+                excludedAssetIDs: Set(group.excludedAssetIDs),
+                includedAssetIDs: Set(group.includedAssetIDs),
+                threshold: group.threshold
+            )
+            group.matchedAssetIDs = matches.map(\.id)
+            await cacheStore.savePersonGroup(group)
+            updatedList.append(group)
+        }
+        savedPeople = updatedList
+        rebuildFilteredLibraryPhotos()
+    }
+
     // MARK: - Library Browser Actions
 
     public func handleLibraryTileClick(photoID: String, shiftPressed: Bool) {
-        let visible = filteredLibraryPhotos
+        let visible = cachedFilteredLibraryPhotos
         if shiftPressed,
            let anchorID = libraryLastClickedID,
            let anchorIndex = visible.firstIndex(where: { $0.id == anchorID }),
@@ -1093,7 +1495,7 @@ public final class AppViewModel {
     }
 
     public func selectAllFilteredLibrary() {
-        for item in filteredLibraryPhotos {
+        for item in cachedFilteredLibraryPhotos {
             selectedLibraryIDs.insert(item.id)
         }
     }
@@ -1135,6 +1537,18 @@ public final class AppViewModel {
     public func renamePerson(clusterID: String, name: String) async {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+
+        if clusterID.hasPrefix("saved_"),
+           let idx = savedPeople.firstIndex(where: { "saved_\($0.id)" == clusterID }) {
+            savedPeople[idx].name = trimmed
+            await cacheStore.savePersonGroup(savedPeople[idx])
+            if activePersonGroupID == savedPeople[idx].id {
+                activePersonName = trimmed
+            }
+            showToast("Đã đặt tên thành \"\(trimmed)\".")
+            return
+        }
+
         await cacheStore.savePersonName(clusterID: clusterID, name: trimmed)
         if let idx = personClusters.firstIndex(where: { $0.id == clusterID }) {
             personClusters[idx].displayName = trimmed
@@ -1507,6 +1921,7 @@ public final class AppViewModel {
             candidates = await photoLibrary.fetchAssets(scope: selectedScope.toScanScope())
             if allPhotos.isEmpty && !candidates.isEmpty {
                 allPhotos = candidates
+                rebuildFilteredLibraryPhotos()
             }
         } else {
             candidates = allPhotos
@@ -1603,6 +2018,7 @@ public final class AppViewModel {
         if allPhotos.isEmpty {
             let fetched = await photoLibrary.fetchAssets(scope: selectedScope.toScanScope())
             allPhotos = fetched
+            rebuildFilteredLibraryPhotos()
         }
 
         if compressionCandidates.isEmpty {
@@ -1627,6 +2043,9 @@ public final class AppViewModel {
         }
         didLoadExactCompressionSizes = true
         isLoadingCompressionSizes = false
+        if librarySort == .largest {
+            rebuildFilteredLibraryPhotos()
+        }
     }
 
     public func toggleCompressionSelection(_ id: String) {
@@ -1770,7 +2189,7 @@ public final class AppViewModel {
 
         let picked = VisionAnalyzerService.autoPickStoryPhotos(
             from: allPhotos,
-            personClusters: personClusters,
+            personClusters: effectivePersonClusters,
             options: options
         )
 
@@ -1806,6 +2225,7 @@ public final class AppViewModel {
         }
         if let found = junkItems.first(where: { $0.id == id })?.photo { return found }
         if let found = visualSearchMatches.first(where: { $0.id == id })?.photo { return found }
+        if let found = activePersonMatches.first(where: { $0.id == id })?.photo { return found }
         return nil
     }
 
@@ -2019,6 +2439,14 @@ public final class AppViewModel {
             libraryLastClickedID = nil
         }
 
+        for id in deletedSet {
+            cachedFaceCropsByAsset.removeValue(forKey: id)
+        }
+        allFaceCandidates.removeAll { deletedSet.contains($0.seed.assetID) }
+        activePersonMatches.removeAll { deletedSet.contains($0.id) }
+        activePersonIncludedIDs.subtract(deletedSet)
+        activePersonSeeds.removeAll { deletedSet.contains($0.assetID) }
+
         personClusters = personClusters.compactMap { cluster in
             let remaining = cluster.assetIDs.filter { !deletedSet.contains($0) }
             guard !remaining.isEmpty else { return nil }
@@ -2072,6 +2500,9 @@ public final class AppViewModel {
         similarGroups = updatedGroups
         currentGroupIndex = similarGroups.isEmpty ? 0 : min(currentGroupIndex, similarGroups.count - 1)
         highlightedPhotoIndex = 0
+
+        rebuildFilteredLibraryPhotos()
+        rebuildUnmatchedPhotosWithFaces()
     }
 
     public func showToast(_ text: String, isError: Bool = false) {

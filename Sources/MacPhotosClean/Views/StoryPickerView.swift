@@ -19,19 +19,27 @@ public struct StoryPickerView: View {
     public var body: some View {
         VStack(spacing: 0) {
             autoPickControlPanel
-            Divider()
+            Rectangle()
+                .fill(DesignTokens.hairline)
+                .frame(height: 1)
 
             timelineHeaderBar
-            Divider()
+            Rectangle()
+                .fill(DesignTokens.hairline)
+                .frame(height: 1)
 
             if let exportResult = viewModel.lastExportResult {
                 exportSuccessBanner(exportResult)
-                Divider()
+                Rectangle()
+                    .fill(DesignTokens.hairline)
+                    .frame(height: 1)
             }
 
             if let videoResult = viewModel.lastExportedVideoResult {
                 videoSuccessBanner(videoResult)
-                Divider()
+                Rectangle()
+                    .fill(DesignTokens.hairline)
+                    .frame(height: 1)
             }
 
             if viewModel.storyPickedPhotos.isEmpty {
@@ -54,11 +62,15 @@ public struct StoryPickerView: View {
             }
 
             if viewModel.isExportingVideo, let progress = viewModel.videoExportProgress {
-                Divider()
+                Rectangle()
+                    .fill(DesignTokens.hairline)
+                    .frame(height: 1)
                 videoExportProgressBar(progress)
             }
 
-            Divider()
+            Rectangle()
+                .fill(DesignTokens.hairline)
+                .frame(height: 1)
             bottomStudioBar
         }
         .background(DesignTokens.canvasBackground)
@@ -72,36 +84,52 @@ public struct StoryPickerView: View {
         }
     }
 
-    // MARK: - Top Auto-Pick Control Panel
+    // MARK: - Top Auto-Pick Control Panel (Spacious 80x80 Face Cards + "Chọn People")
 
     private var autoPickControlPanel: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let clusters = viewModel.effectivePersonClusters
+
+        return VStack(alignment: .leading, spacing: 10) {
             // People multi-select row
             HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 6) {
                     Text("Chọn người xuất hiện")
-                        .font(.subheadline.weight(.semibold))
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(DesignTokens.primaryText)
                     Text(
                         viewModel.storySelectedPersonIDs.isEmpty
-                            ? "Không chọn để lấy ảnh đẹp toàn thư viện"
+                            ? "Để trống để lấy toàn thư viện"
                             : "Đang chọn \(viewModel.storySelectedPersonIDs.count) người"
                     )
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesignTokens.secondaryText)
                     .tabularDigits()
+
+                    Button {
+                        viewModel.openPeopleStudio()
+                    } label: {
+                        Text("Chọn People")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(DesignTokens.accentGradient, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius))
+                            .foregroundStyle(Color.white)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Mở Studio Chọn People để gom & liên kết thêm khuôn mặt bị hụt")
                 }
                 .frame(width: 175, alignment: .leading)
 
-                if viewModel.personClusters.isEmpty {
-                    Text("Chưa có cụm khuôn mặt — quét thư viện để nhận diện người offline.")
+                if clusters.isEmpty {
+                    Text("Chưa có cụm khuôn mặt — bấm \"Chọn People\" hoặc quét thư viện để nhận diện người offline.")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DesignTokens.secondaryText)
                     Spacer()
                 } else {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
-                            ForEach(viewModel.personClusters) { cluster in
-                                StoryPersonSelectChip(
+                            ForEach(clusters) { cluster in
+                                StoryPersonFaceCard(
                                     cluster: cluster,
                                     isSelected: viewModel.storySelectedPersonIDs.contains(cluster.id),
                                     viewModel: viewModel,
@@ -132,7 +160,7 @@ public struct StoryPickerView: View {
                 HStack(spacing: 6) {
                     Text("Số ảnh mục tiêu:")
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DesignTokens.secondaryText)
                     Picker("Số ảnh mục tiêu", selection: $viewModel.storyTargetCount) {
                         ForEach(targetCountOptions, id: \.self) { count in
                             Text("\(count) ảnh").tag(count)
@@ -157,10 +185,18 @@ public struct StoryPickerView: View {
 
                 Spacer()
 
-                Button("Tự chọn ảnh đẹp") {
+                Button {
                     viewModel.runStoryAutoPick()
+                } label: {
+                    Text("Tự chọn ảnh đẹp")
+                        .font(.callout.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(DesignTokens.accentGradient, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius))
+                        .foregroundStyle(Color.white)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.plain)
+                .opacity((viewModel.allPhotos.isEmpty || viewModel.isScanning || viewModel.isExportingVideo) ? 0.45 : 1.0)
                 .disabled(viewModel.allPhotos.isEmpty || viewModel.isScanning || viewModel.isExportingVideo)
             }
         }
@@ -176,13 +212,14 @@ public struct StoryPickerView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("Đã chọn \(viewModel.storyPickedPhotos.count) ảnh theo dòng thời gian")
                     .font(.callout.weight(.semibold))
+                    .foregroundStyle(DesignTokens.primaryText)
                     .tabularDigits()
                 if !viewModel.storyPickedPhotos.isEmpty {
                     Text(
                         "Tổng dung lượng ~\(Formatters.fileSize(viewModel.totalStoryPickedBytes)) · Video dự kiến \(Formatters.duration(viewModel.estimatedStoryVideoDurationSeconds))"
                     )
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesignTokens.secondaryText)
                     .tabularDigits()
                 }
             }
@@ -192,7 +229,7 @@ public struct StoryPickerView: View {
             HStack(spacing: 6) {
                 Text("Tên album Photos:")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesignTokens.secondaryText)
                 TextField("Best Moments", text: $viewModel.pickedAlbumName)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 155)
@@ -223,12 +260,12 @@ public struct StoryPickerView: View {
     private func exportSuccessBanner(_ summary: ExportSummary) -> some View {
         HStack(spacing: 10) {
             Text("Đã xuất \(summary.exportedCount) ảnh đánh số vào:")
-                .font(.caption.weight(.medium))
+                .font(.caption.weight(.semibold))
                 .foregroundStyle(DesignTokens.keep)
                 .tabularDigits()
             Text(summary.directoryURL.path)
                 .font(.caption.monospaced())
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DesignTokens.secondaryText)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer()
@@ -244,12 +281,12 @@ public struct StoryPickerView: View {
                     .font(.caption2.weight(.semibold))
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(DesignTokens.secondaryText)
             .help("Ẩn thông báo")
         }
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 7)
-        .background(DesignTokens.keep.opacity(0.08))
+        .background(DesignTokens.keep.opacity(0.10))
     }
 
     private func videoSuccessBanner(_ result: VideoExportResult) -> some View {
@@ -257,12 +294,12 @@ public struct StoryPickerView: View {
             Text(
                 "Đã tạo video 1080p: \(result.photoCount) ảnh · \(Formatters.duration(result.durationSeconds)) · \(Formatters.fileSize(result.fileSizeBytes))"
             )
-            .font(.caption.weight(.medium))
+            .font(.caption.weight(.semibold))
             .foregroundStyle(DesignTokens.keep)
             .tabularDigits()
             Text(result.outputURL.lastPathComponent)
                 .font(.caption.monospaced())
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DesignTokens.secondaryText)
                 .lineLimit(1)
             Spacer()
             Button("Hiện trong Finder") {
@@ -277,12 +314,12 @@ public struct StoryPickerView: View {
                     .font(.caption2.weight(.semibold))
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(DesignTokens.secondaryText)
             .help("Ẩn thông báo")
         }
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 7)
-        .background(DesignTokens.keep.opacity(0.08))
+        .background(DesignTokens.keep.opacity(0.10))
     }
 
     // MARK: - Live Video Progress Bar
@@ -293,11 +330,12 @@ public struct StoryPickerView: View {
                 HStack {
                     Text(progress.phase.isEmpty ? "Đang kết xuất video 1080p..." : progress.phase)
                         .font(.callout.weight(.medium))
+                        .foregroundStyle(DesignTokens.primaryText)
                         .lineLimit(1)
                     Spacer()
                     Text("\(Int((progress.fraction * 100).rounded()))%")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DesignTokens.secondaryText)
                         .tabularDigits()
                 }
                 ProgressView(value: progress.fraction)
@@ -323,7 +361,7 @@ public struct StoryPickerView: View {
                 HStack(spacing: 6) {
                     Text("Thời lượng/ảnh:")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DesignTokens.secondaryText)
                     Picker("Thời lượng mỗi ảnh", selection: $viewModel.storyVideoSecondsPerPhoto) {
                         ForEach(secondsPerPhotoOptions, id: \.self) { sec in
                             Text("\(Int(sec))s").tag(sec)
@@ -362,7 +400,7 @@ public struct StoryPickerView: View {
                         HStack(spacing: 4) {
                             Text(musicURL.lastPathComponent)
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(DesignTokens.secondaryText)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                                 .frame(maxWidth: 130)
@@ -373,7 +411,7 @@ public struct StoryPickerView: View {
                                     .font(.caption2.weight(.semibold))
                             }
                             .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(DesignTokens.secondaryText)
                             .help("Bỏ nhạc nền")
                             .disabled(viewModel.isExportingVideo)
                         }
@@ -389,7 +427,7 @@ public struct StoryPickerView: View {
             HStack(spacing: 10) {
                 Text("Xuất ảnh gốc đánh số thứ tự theo ngày chụp hoặc dựng video 1080p offline bằng AVFoundation.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(DesignTokens.secondaryText)
                     .lineLimit(1)
 
                 Spacer()
@@ -407,17 +445,25 @@ public struct StoryPickerView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(DesignTokens.destructive)
                 } else {
-                    Button("Tạo Video (.mp4 1080p)") {
+                    Button {
                         chooseDestinationAndExportVideo()
+                    } label: {
+                        Text("Tạo Video (.mp4 1080p)")
+                            .font(.callout.weight(.semibold))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(DesignTokens.accentGradient, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius))
+                            .foregroundStyle(Color.white)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.plain)
+                    .opacity((viewModel.storyPickedPhotos.isEmpty || viewModel.isExportingNumberedPhotos) ? 0.45 : 1.0)
                     .disabled(viewModel.storyPickedPhotos.isEmpty || viewModel.isExportingNumberedPhotos)
                 }
             }
         }
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 10)
-        .background(.bar)
+        .background(DesignTokens.panelBackground)
     }
 
     // MARK: - Empty State
@@ -427,9 +473,10 @@ public struct StoryPickerView: View {
             Spacer()
             Text("Chưa có ảnh nào trong danh sách câu chuyện")
                 .font(.title3.weight(.semibold))
-            Text("Chọn một hoặc nhiều khuôn mặt ở thanh trên rồi bấm \"Tự chọn ảnh đẹp\" để gom ảnh chụp chung trải đều theo thời gian, hoặc đánh dấu ảnh yêu thích từ Thư viện và Ảnh tương tự.")
+                .foregroundStyle(DesignTokens.primaryText)
+            Text("Chọn một hoặc nhiều khuôn mặt ở thanh trên rồi bấm \"Tự chọn ảnh đẹp\" để gom ảnh chụp chung trải đều theo thời gian, hoặc bấm \"Chọn People\" để liên kết đủ khuôn mặt trước.")
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(DesignTokens.secondaryText)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 500)
 
@@ -446,8 +493,8 @@ public struct StoryPickerView: View {
                     .buttonStyle(.borderedProminent)
                 }
 
-                Button("Mở Thư viện") {
-                    viewModel.selectedTab = .library
+                Button("Mở Chọn People") {
+                    viewModel.openPeopleStudio()
                 }
                 .buttonStyle(.bordered)
             }
@@ -517,9 +564,9 @@ public struct StoryPickerView: View {
     }
 }
 
-// MARK: - Story Multi-Select Person Avatar Chip
+// MARK: - Spacious 80x80 Story Multi-Select Person Face Card
 
-private struct StoryPersonSelectChip: View {
+private struct StoryPersonFaceCard: View {
     let cluster: PersonCluster
     let isSelected: Bool
     let viewModel: AppViewModel
@@ -529,56 +576,60 @@ private struct StoryPersonSelectChip: View {
 
     var body: some View {
         Button(action: onToggle) {
-            HStack(spacing: 8) {
-                ZStack {
-                    Circle()
-                        .fill(DesignTokens.elevatedBackground)
-                        .frame(width: 34, height: 34)
-                    if let faceImage {
-                        Image(nsImage: faceImage)
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
-                            .frame(width: 34, height: 34)
-                            .clipShape(Circle())
-                    } else {
-                        Text(String(cluster.displayName.prefix(1)).uppercased())
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
+            VStack(spacing: 5) {
+                ZStack(alignment: .topTrailing) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(DesignTokens.cardSurface)
+                            .frame(width: 80, height: 80)
+
+                        if let faceImage {
+                            Image(nsImage: faceImage)
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                                .frame(width: 80, height: 80)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        } else {
+                            Text(String(cluster.displayName.prefix(1)).uppercased())
+                                .font(.title3.weight(.bold))
+                                .foregroundStyle(DesignTokens.secondaryText)
+                        }
+                    }
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(isSelected ? DesignTokens.accent : DesignTokens.hairline, lineWidth: isSelected ? 2.2 : 1)
+                    )
+
+                    if isSelected {
+                        Circle()
+                            .fill(DesignTokens.accent)
+                            .frame(width: 18, height: 18)
+                            .overlay(
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(.white)
+                            )
+                            .padding(4)
                     }
                 }
-                .overlay(
-                    Circle()
-                        .stroke(isSelected ? DesignTokens.accent : DesignTokens.hairline, lineWidth: isSelected ? 2 : 1)
-                )
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(cluster.displayName)
-                        .font(.caption.weight(isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? DesignTokens.accent : .primary)
-                        .lineLimit(1)
-                    Text("\(cluster.photoCount) ảnh")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .tabularDigits()
-                }
+                Text(cluster.displayName)
+                    .font(.caption.weight(isSelected ? .bold : .semibold))
+                    .foregroundStyle(isSelected ? DesignTokens.accent : DesignTokens.primaryText)
+                    .lineLimit(1)
+                Text("\(cluster.photoCount) ảnh")
+                    .font(.caption2)
+                    .foregroundStyle(DesignTokens.secondaryText)
+                    .tabularDigits()
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(
-                isSelected ? DesignTokens.accent.opacity(0.11) : DesignTokens.canvasBackground,
-                in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: DesignTokens.controlRadius)
-                    .stroke(isSelected ? DesignTokens.accent : DesignTokens.hairline, lineWidth: isSelected ? 1.5 : 1)
-            )
+            .frame(width: 88)
         }
         .buttonStyle(.plain)
         .task(id: "\(cluster.representativeAssetID)_\(cluster.id)") {
             faceImage = await viewModel.faceThumbnail(
                 for: cluster.representativeAssetID,
                 faceBox: cluster.representativeFaceBox,
-                targetSize: CGSize(width: 120, height: 120)
+                targetSize: CGSize(width: 220, height: 220)
             )
         }
     }
@@ -614,7 +665,7 @@ private struct StoryPickedTile: View, Equatable {
                         .tabularDigits()
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(.black.opacity(0.70), in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
+                        .background(.black.opacity(0.74), in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
                         .foregroundStyle(.white)
 
                     Spacer()
@@ -625,7 +676,7 @@ private struct StoryPickedTile: View, Equatable {
                         Image(systemName: "xmark")
                             .font(.caption2.weight(.semibold))
                             .padding(5)
-                            .background(.black.opacity(0.68), in: Circle())
+                            .background(.black.opacity(0.72), in: Circle())
                             .foregroundStyle(.white)
                     }
                     .buttonStyle(.plain)
@@ -637,7 +688,7 @@ private struct StoryPickedTile: View, Equatable {
             HStack(spacing: 4) {
                 Text(Formatters.dateOnly(photo.creationDate))
                     .font(.caption2.weight(.medium))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(DesignTokens.primaryText)
                     .lineLimit(1)
                     .tabularDigits()
 
@@ -645,14 +696,14 @@ private struct StoryPickedTile: View, Equatable {
 
                 if photo.qualityScore > 0 {
                     Text("\(Int((photo.qualityScore * 100).rounded()))%")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(DesignTokens.secondaryText)
                         .tabularDigits()
                 }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
-            .background(DesignTokens.panelBackground)
+            .background(DesignTokens.cardSurface)
         }
         .clipShape(RoundedRectangle(cornerRadius: DesignTokens.cardRadius))
         .overlay(

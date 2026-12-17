@@ -61,7 +61,7 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
     public static let largeVideoSizeThresholdBytes: Int64 = 50_000_000
     public static let largeVideoDurationThresholdSeconds: TimeInterval = 30
     public static let closedEyeEARThreshold: Double = 0.18
-    public static let defaultFaceClusterThreshold: Float = 0.58
+    public static let defaultFaceClusterThreshold: Float = 0.40
     private static let cacheFlushBatchSize: Int = 25
 
     private let maxConcurrency: Int
@@ -750,6 +750,152 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
         return matches.count > limit ? Array(matches.prefix(limit)) : matches
     }
 
+    // MARK: - Interactive Multi-Seed People Matching (< 0.08s from SQLite Face Crops)
+
+    public func matchPhotosForFaceSeeds(
+        seedFaces: [FaceSeed],
+        candidates: [PhotoItem],
+        excludedAssetIDs: Set<String> = [],
+        includedAssetIDs: Set<String> = [],
+        threshold: Float = 0.42
+    ) async -> [VisualSearchMatch] {
+        guard !candidates.isEmpty else { return [] }
+        guard !seedFaces.isEmpty || !includedAssetIDs.isEmpty else { return [] }
+
+        let allFaceCrops = await cache?.loadAllFaceCrops() ?? [:]
+        let candidateByID = Dictionary(
+            uniqueKeysWithValues: candidates.filter { !$0.isVideo }.map { ($0.id, $0) }
+        )
+
+        var seedSamples: [FaceSample] = []
+        var allSamples: [FaceSample] = []
+        var observations: [FaceSample: SendableFeaturePrint] = [:]
+
+        autoreleasepool {
+            for seed in seedFaces {
+                let sample = FaceSample(
+                    assetID: seed.assetID,
+                    faceIndex: seed.faceIndex,
+                    boundingBox: seed.cgRect
+                )
+                seedSamples.append(sample)
+                if let crops = allFaceCrops[seed.assetID],
+                   seed.faceIndex >= 0,
+                   seed.faceIndex < crops.count,
+                   let obs = Self.unarchiveFeaturePrint(crops[seed.faceIndex].featurePrintData) {
+                    observations[sample] = SendableFeaturePrint(observation: obs)
+                }
+            }
+
+            for (assetID, _) in candidateByID {
+                guard let crops = allFaceCrops[assetID], !crops.isEmpty else { continue }
+                for (index, record) in crops.enumerated() {
+                    let sample = FaceSample(
+                        assetID: assetID,
+                        faceIndex: index,
+                        boundingBox: record.boundingBox
+                    )
+                    allSamples.append(sample)
+                    if observations[sample] == nil,
+                       let obs = Self.unarchiveFeaturePrint(record.featurePrintData) {
+                        observations[sample] = SendableFeaturePrint(observation: obs)
+                    }
+                }
+            }
+        }
+
+        let matched = Self.matchFaceSeeds(
+            seedIDs: seedSamples,
+            allSamples: allSamples,
+            distances: { a, b in
+                guard let obsA = observations[a], let obsB = observations[b] else { return nil }
+                return autoreleasepool {
+                    var dist: Float = .greatestFiniteMagnitude
+                    do {
+                        try obsA.observation.computeDistance(&dist, to: obsB.observation)
+                        return dist
+                    } catch {
+                        return nil
+                    }
+                }
+            },
+            excludedAssetIDs: excludedAssetIDs,
+            includedAssetIDs: includedAssetIDs,
+            threshold: threshold
+        )
+
+        return matched.compactMap { entry in
+            guard let photo = candidateByID[entry.assetID] else { return nil }
+            return VisualSearchMatch(
+                photo: photo,
+                distance: entry.bestDistance,
+                similarityPercent: Self.similarityPercent(for: entry.bestDistance)
+            )
+        }
+    }
+
+    /// Pure deterministic multi-seed face matching helper.
+    /// Computes the minimum distance between any face in a photo and any seed face in `seedIDs`.
+    /// Respects `excludedAssetIDs` (highest priority) and `includedAssetIDs` (guaranteed inclusion at distance 0).
+    public static func matchFaceSeeds(
+        seedIDs: [FaceSample],
+        allSamples: [FaceSample],
+        distances: (FaceSample, FaceSample) -> Float?,
+        excludedAssetIDs: Set<String> = [],
+        includedAssetIDs: Set<String> = [],
+        threshold: Float = 0.42
+    ) -> [(assetID: String, bestDistance: Float)] {
+        var bestDistanceByAsset: [String: Float] = [:]
+
+        // Manual inclusions always match with distance 0 (unless explicitly excluded)
+        for assetID in includedAssetIDs where !excludedAssetIDs.contains(assetID) {
+            bestDistanceByAsset[assetID] = 0.0
+        }
+
+        // Seed photos themselves always match with distance 0 (unless explicitly excluded)
+        for seed in seedIDs where !excludedAssetIDs.contains(seed.assetID) {
+            bestDistanceByAsset[seed.assetID] = 0.0
+        }
+
+        if !seedIDs.isEmpty {
+            for sample in allSamples {
+                if excludedAssetIDs.contains(sample.assetID) { continue }
+
+                var minDist: Float = .greatestFiniteMagnitude
+                for seed in seedIDs {
+                    let dist: Float?
+                    if sample.assetID == seed.assetID && sample.faceIndex == seed.faceIndex {
+                        dist = 0.0
+                    } else {
+                        dist = distances(seed, sample) ?? distances(sample, seed)
+                    }
+                    if let dist, dist < minDist {
+                        minDist = dist
+                    }
+                }
+
+                if minDist <= threshold {
+                    if let existing = bestDistanceByAsset[sample.assetID] {
+                        if minDist < existing {
+                            bestDistanceByAsset[sample.assetID] = minDist
+                        }
+                    } else {
+                        bestDistanceByAsset[sample.assetID] = minDist
+                    }
+                }
+            }
+        }
+
+        return bestDistanceByAsset
+            .map { (assetID: $0.key, bestDistance: $0.value) }
+            .sorted { lhs, rhs in
+                if abs(lhs.bestDistance - rhs.bestDistance) > 1e-6 {
+                    return lhs.bestDistance < rhs.bestDistance
+                }
+                return lhs.assetID < rhs.assetID
+            }
+    }
+
     // MARK: - Pure Testable Algorithms
 
     public static func autoPickStoryPhotos(
@@ -946,8 +1092,8 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
         }
 
         struct RawPersonCluster {
-            var representative: FaceSample
-            var anchorSample: FaceSample
+            let anchorSample: FaceSample
+            var coreMembers: [(sample: FaceSample, distanceToAnchor: Float)]
             var assetIDs: [String]
             var assetSet: Set<String>
         }
@@ -961,8 +1107,9 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
             for (index, cluster) in clusters.enumerated() {
                 // Two faces inside the same photo are distinct people
                 if cluster.assetSet.contains(sample.assetID) { continue }
-                let dist = distances(cluster.representative, sample)
-                    ?? distances(sample, cluster.representative)
+                // LOCKED ANCHOR: ALWAYS compare against immutable anchorSample (prevents A->B drift!)
+                let dist = distances(cluster.anchorSample, sample)
+                    ?? distances(sample, cluster.anchorSample)
                 if let dist, dist <= threshold, dist < bestDistance {
                     bestDistance = dist
                     bestIndex = index
@@ -972,16 +1119,12 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
             if let matchIdx = bestIndex {
                 clusters[matchIdx].assetIDs.append(sample.assetID)
                 clusters[matchIdx].assetSet.insert(sample.assetID)
-                let newArea = sample.boundingBox.width * sample.boundingBox.height
-                let curArea = clusters[matchIdx].representative.boundingBox.width * clusters[matchIdx].representative.boundingBox.height
-                if newArea > curArea {
-                    clusters[matchIdx].representative = sample
-                }
+                clusters[matchIdx].coreMembers.append((sample: sample, distanceToAnchor: bestDistance))
             } else {
                 clusters.append(
                     RawPersonCluster(
-                        representative: sample,
                         anchorSample: sample,
+                        coreMembers: [(sample: sample, distanceToAnchor: 0.0)],
                         assetIDs: [sample.assetID],
                         assetSet: [sample.assetID]
                     )
@@ -998,15 +1141,28 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
                 return lhs.anchorSample.assetID < rhs.anchorSample.assetID
             }
 
+        let tightAvatarRadius = threshold * 0.75
+
         return qualified.enumerated().map { index, cluster in
             let clusterID = "person-\(cluster.anchorSample.assetID)-\(cluster.anchorSample.faceIndex)"
             let customName = savedNames[clusterID]?.trimmingCharacters(in: .whitespacesAndNewlines)
             let displayName = (customName?.isEmpty == false) ? customName! : "Người #\(index + 1)"
+
+            // Choose sharpest/largest face ONLY among tight core members near anchorSample (never a borderline match)
+            let avatarCandidate = cluster.coreMembers
+                .filter { $0.distanceToAnchor <= tightAvatarRadius }
+                .max { lhs, rhs in
+                    let areaL = lhs.sample.boundingBox.width * lhs.sample.boundingBox.height
+                    let areaR = rhs.sample.boundingBox.width * rhs.sample.boundingBox.height
+                    if abs(areaL - areaR) > 1e-6 { return areaL < areaR }
+                    return lhs.distanceToAnchor > rhs.distanceToAnchor
+                }?.sample ?? cluster.anchorSample
+
             return PersonCluster(
                 id: clusterID,
                 displayName: displayName,
-                representativeAssetID: cluster.representative.assetID,
-                representativeFaceBox: cluster.representative.boundingBox,
+                representativeAssetID: avatarCandidate.assetID,
+                representativeFaceBox: avatarCandidate.boundingBox,
                 assetIDs: cluster.assetIDs
             )
         }
@@ -1733,7 +1889,8 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
         visionBoundingBox: CGRect,
         targetEdge: Int
     ) -> CGImage? {
-        guard let cropped = cropFaceRegion(from: cgImage, visionBoundingBox: visionBoundingBox, marginRatio: 0.15) else {
+        // Inset slightly (-5%) so background wall/hair doesn't dominate face feature prints
+        guard let cropped = cropFaceRegion(from: cgImage, visionBoundingBox: visionBoundingBox, marginRatio: -0.05) else {
             return nil
         }
         guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),

@@ -116,6 +116,15 @@ public actor AnalysisCacheStore: AnalysisCaching {
         """
         executeSQL(createPersonNamesSQL, on: openedDB)
 
+        let createSavedPeopleSQL = """
+        CREATE TABLE IF NOT EXISTS saved_people (
+            group_id TEXT PRIMARY KEY,
+            payload_json BLOB NOT NULL,
+            updated_at REAL NOT NULL
+        );
+        """
+        executeSQL(createSavedPeopleSQL, on: openedDB)
+
         return openedDB
     }
 
@@ -412,6 +421,83 @@ public actor AnalysisCacheStore: AnalysisCaching {
             result[String(cString: idCString)] = data
         }
         return result
+    }
+
+    public func loadAllFaceCrops() async -> [String: [FaceCropRecord]] {
+        guard let db = ensureOpen() else { return [:] }
+
+        let sql = "SELECT asset_id, face_crops_json FROM photo_analysis_cache WHERE face_crops_json IS NOT NULL;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            return [:]
+        }
+        defer { sqlite3_finalize(stmt) }
+
+        let decoder = JSONDecoder()
+        var result: [String: [FaceCropRecord]] = [:]
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let idCString = sqlite3_column_text(stmt, 0),
+                  let data = Self.readBlob(stmt, column: 1),
+                  let crops = try? decoder.decode([FaceCropRecord].self, from: data),
+                  !crops.isEmpty else {
+                continue
+            }
+            result[String(cString: idCString)] = crops
+        }
+        return result
+    }
+
+    public func loadSavedPeople() async -> [SavedPersonGroup] {
+        guard let db = ensureOpen() else { return [] }
+
+        let sql = "SELECT payload_json FROM saved_people ORDER BY updated_at DESC;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            return []
+        }
+        defer { sqlite3_finalize(stmt) }
+
+        let decoder = JSONDecoder()
+        var groups: [SavedPersonGroup] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let data = Self.readBlob(stmt, column: 0),
+                  let group = try? decoder.decode(SavedPersonGroup.self, from: data) else {
+                continue
+            }
+            groups.append(group)
+        }
+        return groups
+    }
+
+    public func savePersonGroup(_ group: SavedPersonGroup) async {
+        guard let db = ensureOpen() else { return }
+        guard let payloadData = try? JSONEncoder().encode(group) else { return }
+
+        let sql = """
+        INSERT INTO saved_people (group_id, payload_json, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(group_id) DO UPDATE SET
+            payload_json = excluded.payload_json,
+            updated_at = excluded.updated_at;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
+        defer { sqlite3_finalize(stmt) }
+
+        sqlite3_bind_text(stmt, 1, group.id, -1, sqliteTransient)
+        Self.bindOptionalBlob(stmt, index: 2, data: payloadData)
+        sqlite3_bind_double(stmt, 3, Date().timeIntervalSince1970)
+        _ = sqlite3_step(stmt)
+    }
+
+    public func deletePersonGroup(id: String) async {
+        guard let db = ensureOpen() else { return }
+        let sql = "DELETE FROM saved_people WHERE group_id = ?;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, id, -1, sqliteTransient)
+        _ = sqlite3_step(stmt)
     }
 
     public func loadPersonNames() async -> [String: String] {

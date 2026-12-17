@@ -160,7 +160,7 @@ public struct PhotoLightboxSheet: View {
             }
             .padding(.horizontal, DesignTokens.barHorizontalPadding)
             .padding(.vertical, 10)
-            .background(.bar)
+            .background(DesignTokens.panelBackground)
 
             Divider()
 
@@ -242,7 +242,7 @@ public struct SimilarComparisonSheet: View {
             }
             .padding(.horizontal, DesignTokens.barHorizontalPadding)
             .padding(.vertical, 10)
-            .background(.bar)
+            .background(DesignTokens.panelBackground)
 
             Divider()
 
