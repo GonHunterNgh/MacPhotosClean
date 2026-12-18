@@ -158,6 +158,7 @@ public struct VisualSearchView: View {
                         } label: {
                             Text(viewModel.t("Chọn ảnh từ máy...", "Choose Image..."))
                                 .font(.caption.weight(.semibold))
+                                .noWrap()
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
                                 .background(DesignTokens.accentGradient, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius))
@@ -174,6 +175,7 @@ public struct VisualSearchView: View {
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            .noWrap()
                         }
                     }
                 }
@@ -239,51 +241,52 @@ public struct VisualSearchView: View {
     // MARK: - Bottom Bulk Action Bar
 
     private var bulkActionBar: some View {
-        HStack(spacing: 10) {
+        FlowLayout(spacing: 8, lineSpacing: 8) {
             HStack(spacing: 6) {
-                Text("Đã chọn \(viewModel.selectedVisualSearchIDs.count) ảnh")
+                Text(viewModel.t("Đã chọn \(viewModel.selectedVisualSearchIDs.count) ảnh", "\(viewModel.selectedVisualSearchIDs.count) selected"))
                     .font(.callout.weight(.semibold))
                     .foregroundStyle(DesignTokens.primaryText)
                     .tabularDigits()
+                    .noWrap()
                 Text("·")
                     .foregroundStyle(DesignTokens.secondaryText)
                 Text("~\(Formatters.fileSize(selectedMatchesBytes))")
                     .font(.callout)
                     .foregroundStyle(DesignTokens.secondaryText)
                     .tabularDigits()
+                    .noWrap()
             }
 
-            Rectangle()
-                .fill(DesignTokens.hairline)
-                .frame(width: 1, height: 18)
-
-            Button("Chọn tất cả (\(viewModel.visualSearchMatches.count))") {
+            Button(viewModel.t("Chọn tất cả (\(viewModel.visualSearchMatches.count))", "Select All (\(viewModel.visualSearchMatches.count))")) {
                 viewModel.selectAllVisualSearchMatches()
             }
             .buttonStyle(.bordered)
+            .noWrap()
             .disabled(viewModel.isPerformingAction)
 
-            Button("Bỏ chọn") {
+            Button(viewModel.t("Bỏ chọn", "Deselect")) {
                 viewModel.clearVisualSearchSelection()
             }
             .buttonStyle(.bordered)
+            .noWrap()
             .disabled(viewModel.isPerformingAction)
 
-            Spacer()
-
-            Button("Thêm vào Chọn ảnh & Video") {
+            Button(viewModel.t("Thêm vào Chọn ảnh & Video", "Add to Story & Video")) {
                 Task { await viewModel.addSelectedVisualSearchToCurated() }
             }
             .buttonStyle(.bordered)
+            .noWrap()
             .disabled(viewModel.isPerformingAction)
 
-            Button("Chuyển vào Đã xóa gần đây") {
+            Button(viewModel.t("Chuyển vào Đã xóa gần đây", "Move to Recently Deleted")) {
                 showDeleteConfirm = true
             }
             .buttonStyle(.borderedProminent)
             .tint(DesignTokens.destructive)
+            .noWrap()
             .disabled(viewModel.isPerformingAction)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, DesignTokens.barVerticalPadding)
         .background(DesignTokens.panelBackground)

@@ -355,6 +355,8 @@ public final class AppViewModel {
     @ObservationIgnored private var similarLastClickedByGroup: [UUID: String] = [:]
     @ObservationIgnored private var didLoadExactCompressionSizes = false
     @ObservationIgnored private var cachedFaceCropsByAsset: [String: [FaceCropRecord]] = [:]
+    @ObservationIgnored private var sampleTourPayload: SampleTourPayload?
+    @ObservationIgnored private var savedEmptyAlbumsBeforeTour: [AlbumInfo] = []
 
     // MARK: - Auth & Configuration
     public var authStatus: PhotoAuthStatus = .notDetermined
@@ -379,6 +381,7 @@ public final class AppViewModel {
     public var isWalkthroughActive: Bool = false
     public var walkthroughStepIndex: Int = 0
     public var hasSeenUserGuide: Bool = false
+    public var isShowingSampleTourData: Bool = false
 
     // MARK: - Persistent Cache State
     public var cacheStats: CacheStats = CacheStats(entryCount: 0, databaseSizeBytes: 0)
@@ -658,6 +661,9 @@ public final class AppViewModel {
 
     public func startWalkthrough(fromStep: Int = 0) {
         let clamped = min(max(0, fromStep), Self.walkthroughTotalSteps - 1)
+        if allPhotos.isEmpty && !isScanning && !isShowingSampleTourData {
+            loadSampleTourData()
+        }
         walkthroughStepIndex = clamped
         isWalkthroughActive = true
         applyTabForWalkthroughStep(clamped)
@@ -688,6 +694,129 @@ public final class AppViewModel {
         isWalkthroughActive = false
         hasSeenUserGuide = true
         defaults.set(true, forKey: PrefKey.hasSeenUserGuide)
+        clearSampleTourDataIfNeeded()
+    }
+
+    private func loadSampleTourData() {
+        let payload = SampleTourData.buildPayload(lang: appLanguage)
+        sampleTourPayload = payload
+        savedEmptyAlbumsBeforeTour = emptyAlbums
+        isShowingSampleTourData = true
+        hasScannedOnce = true
+        totalScannedCount = payload.allPhotos.count
+        lastScanDuration = 0.2
+
+        allPhotos = payload.allPhotos
+        personClusters = payload.personClusters
+        cachedFaceCropsByAsset = payload.faceCropsByAsset
+        allFaceCandidates = payload.faceCandidates
+        rebuildEffectivePersonClusters()
+        rebuildLibraryCategoryCounts()
+        rebuildFilteredLibraryPhotos()
+        rebuildUnmatchedPhotosWithFaces()
+
+        junkItems = payload.junkItems
+        selectedJunkIDs = []
+        focusedJunkID = payload.junkItems.first?.id
+        emptyAlbums = payload.emptyAlbums
+        rebuildJunkCaches()
+
+        similarGroups = payload.similarGroups
+        similarGroupFilter = .all
+        currentGroupIndex = 0
+        highlightedPhotoIndex = 0
+        totalGroupsAtScanStart = payload.similarGroups.count
+        resolvedGroupsCount = 0
+        var keepMap: [UUID: Set<String>] = [:]
+        for group in payload.similarGroups {
+            keepMap[group.id] = [group.recommendedKeepID]
+        }
+        keptSelectionByGroup = keepMap
+        rebuildSimilarCaches()
+
+        visualSearchQueryAssetID = payload.visualSearchQueryAssetID
+        visualSearchQueryImage = payload.visualSearchQueryImage
+        visualSearchMatches = payload.visualSearchMatches
+        selectedVisualSearchIDs = []
+
+        compressionCandidates = payload.compressionCandidates
+        selectedCompressionIDs = []
+        didLoadExactCompressionSizes = true
+        rebuildCompressionCaches()
+
+        storageBreakdown = payload.storageBreakdown
+        setStoryPickedPhotos(payload.storyPickedPhotos, preserveExistingOrderWhenShuffled: false)
+    }
+
+    public func clearSampleTourDataIfNeeded() {
+        guard isShowingSampleTourData else { return }
+        isShowingSampleTourData = false
+        sampleTourPayload = nil
+
+        hasScannedOnce = false
+        totalScannedCount = 0
+        lastScanDuration = nil
+
+        allPhotos = []
+        selectedLibraryIDs = []
+        libraryLastClickedID = nil
+        librarySearchQuery = ""
+        personClusters = []
+        cachedFaceCropsByAsset.removeAll()
+        allFaceCandidates = []
+        activePersonGroupID = nil
+        activePersonName = ""
+        activePersonSeeds = []
+        activePersonNegativeSeeds = []
+        activePersonMatches = []
+        unmatchedPhotosWithFaces = []
+
+        junkItems = []
+        selectedJunkIDs = []
+        focusedJunkID = nil
+        emptyAlbums = savedEmptyAlbumsBeforeTour
+        savedEmptyAlbumsBeforeTour = []
+
+        similarGroups = []
+        keptSelectionByGroup = [:]
+        similarLastClickedByGroup = [:]
+        currentGroupIndex = 0
+        highlightedPhotoIndex = 0
+        totalGroupsAtScanStart = 0
+        resolvedGroupsCount = 0
+
+        visualSearchQueryAssetID = nil
+        visualSearchQueryImage = nil
+        visualSearchMatches = []
+        selectedVisualSearchIDs = []
+
+        compressionCandidates = []
+        selectedCompressionIDs = []
+        didLoadExactCompressionSizes = false
+        clearCompressionPreview()
+
+        storageBreakdown = nil
+        storyPickedIDs = []
+        storyPickedPhotos = []
+
+        rebuildEffectivePersonClusters()
+        rebuildLibraryCategoryCounts()
+        rebuildFilteredLibraryPhotos()
+        rebuildSelectedLibraryBytes()
+        rebuildJunkCaches()
+        rebuildSimilarCaches()
+        rebuildCompressionCaches()
+    }
+
+    private func blockIfSampleTourData() -> Bool {
+        guard isShowingSampleTourData else { return false }
+        showToast(
+            t(
+                "Đây là ảnh mẫu hướng dẫn — hãy bấm Quét ngay để thao tác trên ảnh thật.",
+                "This is sample tour data — click Scan Now to run on your real photos."
+            )
+        )
+        return true
     }
 
     private func applyTabForWalkthroughStep(_ stepIndex: Int) {
@@ -695,6 +824,7 @@ public final class AppViewModel {
         if selectedTab != targetTab {
             selectedTab = targetTab
         }
+        guard !isShowingSampleTourData else { return }
         if targetTab == .people {
             Task { await loadFaceCandidatesIfNeeded(forceReload: false) }
         } else if targetTab == .compression {
@@ -817,6 +947,7 @@ public final class AppViewModel {
     /// Re-clusters instantly from SQLite cache when user changes similarity sensitivity or cross-day toggle.
     public func handleScanOptionChanged() {
         persistScanPreferences()
+        guard !isShowingSampleTourData else { return }
         guard didBootstrapThisSession, hasScannedOnce, !isScanning, (isAuthorized || isFolderScope) else { return }
         startScan()
     }
@@ -1300,9 +1431,9 @@ public final class AppViewModel {
     public func onAppear() async {
         authStatus = photoLibrary.authorizationStatus()
         if isAuthorized {
-            presentUserGuideOnFirstLaunchIfNeeded()
             startObservingLibraryChangesIfNeeded()
             await loadInitialLibraryData()
+            presentUserGuideOnFirstLaunchIfNeeded()
         }
     }
 
@@ -1310,18 +1441,18 @@ public final class AppViewModel {
         let status = await photoLibrary.requestAuthorization()
         authStatus = status
         if isAuthorized {
-            presentUserGuideOnFirstLaunchIfNeeded()
             startObservingLibraryChangesIfNeeded()
             await loadInitialLibraryData()
+            presentUserGuideOnFirstLaunchIfNeeded()
         }
     }
 
     public func refreshPermissionStatus() async {
         authStatus = photoLibrary.authorizationStatus()
         if isAuthorized {
-            presentUserGuideOnFirstLaunchIfNeeded()
             startObservingLibraryChangesIfNeeded()
             await loadInitialLibraryData()
+            presentUserGuideOnFirstLaunchIfNeeded()
         }
     }
 
@@ -1424,6 +1555,7 @@ public final class AppViewModel {
     }
 
     public func clearAnalysisCache() async {
+        guard !blockIfSampleTourData() else { return }
         guard !isScanning, !isPerformingAction else { return }
         await cacheStore.clearAll()
         cachedFaceCropsByAsset.removeAll()
@@ -1433,6 +1565,7 @@ public final class AppViewModel {
     }
 
     public func deleteAllEmptyAlbums() async {
+        guard !blockIfSampleTourData() else { return }
         let ids = emptyAlbums.map(\.id)
         guard !ids.isEmpty, !isPerformingAction else { return }
         isPerformingAction = true
@@ -1461,13 +1594,17 @@ public final class AppViewModel {
     }
 
     public func prefetchThumbnails(assetIDs: [String], targetSize: CGSize = DesignTokens.thumbnailTargetSize) {
-        guard !assetIDs.isEmpty, !isFolderScope else { return }
-        photoLibrary.startCachingThumbnails(assetIDs: assetIDs, targetSize: targetSize)
+        guard !assetIDs.isEmpty, !isFolderScope, !isShowingSampleTourData else { return }
+        let realIDs = assetIDs.filter { !SampleTourData.isSampleID($0) }
+        guard !realIDs.isEmpty else { return }
+        photoLibrary.startCachingThumbnails(assetIDs: realIDs, targetSize: targetSize)
     }
 
     public func stopPrefetchingThumbnails(assetIDs: [String], targetSize: CGSize = DesignTokens.thumbnailTargetSize) {
-        guard !assetIDs.isEmpty, !isFolderScope else { return }
-        photoLibrary.stopCachingThumbnails(assetIDs: assetIDs, targetSize: targetSize)
+        guard !assetIDs.isEmpty, !isFolderScope, !isShowingSampleTourData else { return }
+        let realIDs = assetIDs.filter { !SampleTourData.isSampleID($0) }
+        guard !realIDs.isEmpty else { return }
+        photoLibrary.stopCachingThumbnails(assetIDs: realIDs, targetSize: targetSize)
     }
 
     private func cacheKey(assetID: String, targetSize: CGSize) -> String {
@@ -1492,6 +1629,9 @@ public final class AppViewModel {
     }
 
     public func cachedThumbnail(for assetID: String, targetSize: CGSize = DesignTokens.thumbnailTargetSize) -> NSImage? {
+        if SampleTourData.isSampleID(assetID) {
+            return sampleTourPayload?.imagesByID[assetID]
+        }
         let key = cacheKey(assetID: assetID, targetSize: targetSize) as NSString
         return thumbnailCache.object(forKey: key)
     }
@@ -1501,6 +1641,9 @@ public final class AppViewModel {
         faceBox: CGRect,
         targetSize: CGSize = CGSize(width: 220, height: 220)
     ) -> NSImage? {
+        if SampleTourData.isSampleID(assetID) {
+            return sampleTourPayload?.imagesByID[assetID]
+        }
         let key = faceCacheKey(assetID: assetID, faceBox: faceBox, targetSize: targetSize) as NSString
         return thumbnailCache.object(forKey: key)
     }
@@ -1559,6 +1702,9 @@ public final class AppViewModel {
     }
 
     public func thumbnail(for assetID: String, targetSize: CGSize = DesignTokens.thumbnailTargetSize) async -> NSImage? {
+        if SampleTourData.isSampleID(assetID) {
+            return sampleTourPayload?.imagesByID[assetID]
+        }
         let keyString = cacheKey(assetID: assetID, targetSize: targetSize)
         let library = photoLibrary
         let scanner = folderScanner
@@ -1578,6 +1724,9 @@ public final class AppViewModel {
         faceBox: CGRect,
         targetSize: CGSize = CGSize(width: 220, height: 220)
     ) async -> NSImage? {
+        if SampleTourData.isSampleID(assetID) {
+            return sampleTourPayload?.imagesByID[assetID]
+        }
         let keyString = faceCacheKey(assetID: assetID, faceBox: faceBox, targetSize: targetSize)
         let library = photoLibrary
         let scanner = folderScanner
@@ -1669,6 +1818,9 @@ public final class AppViewModel {
     }
 
     public func fullImage(for assetID: String, maxDimension: CGFloat = 2000) async -> NSImage? {
+        if SampleTourData.isSampleID(assetID) {
+            return sampleTourPayload?.imagesByID[assetID]
+        }
         if let fileURL = resolveFileURL(for: assetID) {
             let scanner = folderScanner
             return await Task.detached(priority: .userInitiated) {
@@ -1682,6 +1834,12 @@ public final class AppViewModel {
 
     public func startScan() {
         guard isAuthorized || isFolderScope else { return }
+        if isWalkthroughActive {
+            isWalkthroughActive = false
+            hasSeenUserGuide = true
+            defaults.set(true, forKey: PrefKey.hasSeenUserGuide)
+        }
+        clearSampleTourDataIfNeeded()
         scanTask?.cancel()
         scanGeneration &+= 1
         let generation = scanGeneration
@@ -1966,6 +2124,7 @@ public final class AppViewModel {
     }
 
     public func loadFaceCandidatesIfNeeded(forceReload: Bool = false) async {
+        guard !isShowingSampleTourData else { return }
         guard isAuthorized else { return }
         if !forceReload && !allFaceCandidates.isEmpty && !cachedFaceCropsByAsset.isEmpty {
             rebuildUnmatchedPhotosWithFaces()
@@ -2318,6 +2477,7 @@ public final class AppViewModel {
     }
 
     public func saveActivePersonGroup() async {
+        guard !blockIfSampleTourData() else { return }
         guard !activePersonSeeds.isEmpty else {
             showToast("Hãy chọn ít nhất 1 khuôn mặt mẫu trước khi lưu.")
             return
@@ -2349,6 +2509,7 @@ public final class AppViewModel {
     }
 
     public func deleteSavedPersonGroup(id: String) async {
+        guard !blockIfSampleTourData() else { return }
         await cacheStore.deletePersonGroup(id: id)
         savedPeople.removeAll { $0.id == id }
         if activePersonGroupID == id {
@@ -2462,6 +2623,7 @@ public final class AppViewModel {
     }
 
     public func deleteSelectedLibraryPhotos() async {
+        guard !blockIfSampleTourData() else { return }
         let idsToDelete = Array(selectedLibraryIDs)
         guard !idsToDelete.isEmpty, !isPerformingAction else { return }
 
@@ -2495,6 +2657,7 @@ public final class AppViewModel {
     }
 
     public func renamePerson(clusterID: String, name: String) async {
+        guard !blockIfSampleTourData() else { return }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
@@ -2606,6 +2769,7 @@ public final class AppViewModel {
     }
 
     public func deleteSelectedJunk() async {
+        guard !blockIfSampleTourData() else { return }
         let idsToDelete = Array(selectedJunkIDs)
         guard !idsToDelete.isEmpty, !isPerformingAction else { return }
 
@@ -2674,6 +2838,7 @@ public final class AppViewModel {
     }
 
     public func sendMarkedDuplicatesToReviewAlbum() async {
+        guard !blockIfSampleTourData() else { return }
         guard !similarGroups.isEmpty, !isPerformingAction else { return }
         if isFolderScope {
             showToast(
@@ -2838,6 +3003,7 @@ public final class AppViewModel {
     }
 
     public func commitGroup(_ group: SimilarGroup) async {
+        guard !blockIfSampleTourData() else { return }
         guard !isPerformingAction else { return }
         let kept = keptIDs(for: group)
         let toDeleteItems = group.items.filter { !kept.contains($0.id) }
@@ -2876,6 +3042,7 @@ public final class AppViewModel {
     }
 
     public func deleteAllMarkedDuplicatesAcrossGroups() async {
+        guard !blockIfSampleTourData() else { return }
         guard !similarGroups.isEmpty, !isPerformingAction else { return }
 
         var allKeptIDs: Set<String> = []
@@ -2959,6 +3126,7 @@ public final class AppViewModel {
     }
 
     public func quickCleanAllGroups() async {
+        guard !blockIfSampleTourData() else { return }
         guard !similarGroups.isEmpty, !isPerformingAction else { return }
 
         var idsToDelete: [String] = []
@@ -3081,6 +3249,7 @@ public final class AppViewModel {
     }
 
     private func runVisualSearch() async {
+        guard !isShowingSampleTourData else { return }
         visualSearchTask?.cancel()
         visualSearchGeneration &+= 1
         let generation = visualSearchGeneration
@@ -3164,6 +3333,7 @@ public final class AppViewModel {
     }
 
     public func deleteSelectedVisualSearch() async {
+        guard !blockIfSampleTourData() else { return }
         let idsToDelete = Array(selectedVisualSearchIDs)
         guard !idsToDelete.isEmpty, !isPerformingAction else { return }
 
@@ -3199,6 +3369,7 @@ public final class AppViewModel {
     // MARK: - Compression Actions
 
     public func loadCompressionCandidatesIfNeeded() async {
+        guard !isShowingSampleTourData else { return }
         guard isAuthorized || isFolderScope else { return }
         if allPhotos.isEmpty {
             let fetched: [PhotoItem]
@@ -3267,6 +3438,7 @@ public final class AppViewModel {
     }
 
     public func previewCompression(for assetID: String) async {
+        guard !SampleTourData.isSampleID(assetID), !blockIfSampleTourData() else { return }
         compressionPreviewTask?.cancel()
         compressionPreviewGeneration &+= 1
         let generation = compressionPreviewGeneration
@@ -3332,6 +3504,7 @@ public final class AppViewModel {
     }
 
     public func startCompression() {
+        guard !blockIfSampleTourData() else { return }
         let ids = Array(selectedCompressionIDs)
         guard !ids.isEmpty, !isCompressing, !isPerformingAction else { return }
 
@@ -3419,6 +3592,7 @@ public final class AppViewModel {
     }
 
     public func convertSelectedLivePhotosToStatic() async {
+        guard !blockIfSampleTourData() else { return }
         guard !isCompressing, !isPerformingAction else { return }
         if isFolderScope {
             showToast(
@@ -3682,6 +3856,7 @@ public final class AppViewModel {
     }
 
     public func syncStoryPickToPhotosAlbum() async {
+        guard !blockIfSampleTourData() else { return }
         let ids = storyPickedPhotos.map(\.id)
         guard !ids.isEmpty, !isSyncingStoryAlbum, !isPerformingAction else { return }
 
@@ -3707,6 +3882,7 @@ public final class AppViewModel {
     }
 
     public func exportNumberedStoryPhotos(to directory: URL) async {
+        guard !blockIfSampleTourData() else { return }
         let photos = storyPickedPhotos
         guard !photos.isEmpty, !isExportingNumberedPhotos else { return }
 
@@ -3725,6 +3901,7 @@ public final class AppViewModel {
     }
 
     public func startJourneyVideoExport(to outputURL: URL) {
+        guard !blockIfSampleTourData() else { return }
         let photos = storyPickedPhotos
         guard !photos.isEmpty, !isExportingVideo else { return }
 

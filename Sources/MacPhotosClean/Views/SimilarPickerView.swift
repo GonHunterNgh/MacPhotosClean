@@ -94,8 +94,8 @@ public struct SimilarPickerView: View {
     private var modeAndFilterBar: some View {
         let markedCount = viewModel.allGroupsSelectionSummary.deleteCount
 
-        return VStack(spacing: 8) {
-            HStack(spacing: 10) {
+        return VStack(alignment: .leading, spacing: 8) {
+            FlowLayout(spacing: 8, lineSpacing: 6) {
                 Picker(viewModel.t("Chế độ xem", "View Mode"), selection: $viewModel.similarViewMode) {
                     ForEach(SimilarViewMode.allCases) { mode in
                         Text(mode.rawValue).tag(mode)
@@ -106,30 +106,23 @@ public struct SimilarPickerView: View {
                 .frame(width: 220)
 
                 if viewModel.similarViewMode == .allGroups {
-                    Divider()
-                        .frame(height: 16)
-
-                    HStack(spacing: 6) {
-                        ForEach(SimilarGroupFilter.allCases) { filter in
-                            QuietFilterChip(
-                                title: filter.rawValue,
-                                count: viewModel.similarGroupCount(for: filter),
-                                isSelected: viewModel.similarGroupFilter == filter
-                            ) {
-                                viewModel.similarGroupFilter = filter
-                            }
+                    ForEach(SimilarGroupFilter.allCases) { filter in
+                        QuietFilterChip(
+                            title: filter.rawValue,
+                            count: viewModel.similarGroupCount(for: filter),
+                            isSelected: viewModel.similarGroupFilter == filter
+                        ) {
+                            viewModel.similarGroupFilter = filter
                         }
+                        .noWrap()
                     }
-                }
 
-                Spacer()
-
-                if viewModel.similarViewMode == .allGroups {
                     Button(viewModel.t("Giữ tất cả (Bỏ xóa)", "Keep All")) {
                         viewModel.keepAllAcrossAllGroups()
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .noWrap()
                     .disabled(viewModel.isPerformingAction)
 
                     Button(viewModel.t("Tự chọn lại đề xuất", "Reset Auto-Mark")) {
@@ -137,6 +130,7 @@ public struct SimilarPickerView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .noWrap()
                     .disabled(viewModel.isPerformingAction)
                 }
 
@@ -145,16 +139,19 @@ public struct SimilarPickerView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .noWrap()
                 .popover(isPresented: $showCriteriaPopover, arrowEdge: .bottom) {
                     ScoringCriteriaPopover()
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            HStack(spacing: 12) {
+            FlowLayout(spacing: 10, lineSpacing: 6) {
                 HStack(spacing: 6) {
                     Text(viewModel.t("Quy tắc giữ:", "Auto-mark:"))
                         .font(.caption.weight(.medium))
                         .foregroundStyle(DesignTokens.secondaryText)
+                        .noWrap()
 
                     Picker(viewModel.t("Quy tắc tự chọn ảnh giữ", "Auto-Mark Rule"), selection: $viewModel.autoMarkRule) {
                         ForEach(AutoMarkRule.allCases) { rule in
@@ -174,6 +171,7 @@ public struct SimilarPickerView: View {
                 .toggleStyle(.checkbox)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(DesignTokens.primaryText)
+                .noWrap()
                 .disabled(viewModel.isPerformingAction || viewModel.isFolderScope)
                 .help(
                     viewModel.t(
@@ -182,8 +180,6 @@ public struct SimilarPickerView: View {
                     )
                 )
 
-                Spacer()
-
                 Button {
                     Task { await viewModel.sendMarkedDuplicatesToReviewAlbum() }
                 } label: {
@@ -191,10 +187,12 @@ public struct SimilarPickerView: View {
                         Image(systemName: "rectangle.stack.badge.plus")
                             .font(.system(size: 11, weight: .medium))
                         Text(viewModel.t("Gom vào Album Xem lại", "Send to Review Album"))
+                            .noWrap()
                     }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .noWrap()
                 .disabled(markedCount == 0 || viewModel.isPerformingAction || viewModel.isFolderScope)
                 .help(
                     viewModel.t(
@@ -203,6 +201,7 @@ public struct SimilarPickerView: View {
                     )
                 )
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, DesignTokens.barVerticalPadding)
@@ -212,12 +211,12 @@ public struct SimilarPickerView: View {
     // MARK: - Similarity Sensitivity & Cross-Day Detection Sub-Bar (Contextual to Similar Tab)
 
     private var similarityDetectionBar: some View {
-        HStack(spacing: 14) {
+        FlowLayout(spacing: 12, lineSpacing: 6) {
             HStack(spacing: 6) {
                 Text(L10n.similarityLabel(viewModel.appLanguage))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(DesignTokens.secondaryText)
-                    .fixedSize()
+                    .noWrap()
 
                 Picker(L10n.similarityLabel(viewModel.appLanguage), selection: $viewModel.similarityPreset) {
                     ForEach(SimilarityPreset.allCases) { preset in
@@ -241,7 +240,7 @@ public struct SimilarPickerView: View {
                 .toggleStyle(.checkbox)
                 .font(.caption.weight(.medium))
                 .foregroundStyle(DesignTokens.primaryText)
-                .fixedSize()
+                .noWrap()
                 .disabled(viewModel.isScanning || viewModel.isPerformingAction)
                 .help(
                     viewModel.t(
@@ -249,8 +248,6 @@ public struct SimilarPickerView: View {
                         "Also group duplicate images saved or downloaded across different days."
                     )
                 )
-
-            Spacer()
 
             Text(
                 viewModel.t(
@@ -260,8 +257,9 @@ public struct SimilarPickerView: View {
             )
             .font(.caption2)
             .foregroundStyle(DesignTokens.tertiaryText)
-            .lineLimit(1)
+            .noWrap()
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 7)
         .background(DesignTokens.cardSurface)
@@ -315,45 +313,50 @@ public struct SimilarPickerView: View {
         let allKeptInGroup = kept.count >= group.items.count
 
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text("Nhóm #\(displayNumber)")
-                    .font(.callout.weight(.semibold))
-                    .tabularDigits()
+            FlowLayout(spacing: 8, lineSpacing: 6) {
+                HStack(spacing: 6) {
+                    Text("Nhóm #\(displayNumber)")
+                        .font(.callout.weight(.semibold))
+                        .tabularDigits()
+                        .noWrap()
 
-                Text("·")
-                    .foregroundStyle(.tertiary)
-
-                Text(Formatters.dateTime(group.captureDate ?? group.items.first?.creationDate))
-                    .font(.caption)
-                    .tabularDigits()
-                    .foregroundStyle(.secondary)
-
-                Text("· \(group.items.count) ảnh")
-                    .font(.caption)
-                    .tabularDigits()
-                    .foregroundStyle(.secondary)
-
-                HStack(spacing: 4) {
-                    Text("Giữ \(kept.count)")
-                        .foregroundStyle(DesignTokens.keep)
                     Text("·")
                         .foregroundStyle(.tertiary)
-                    Text("Xóa \(deleteCount)")
-                        .foregroundStyle(deleteCount > 0 ? DesignTokens.destructive : .secondary)
-                }
-                .font(.caption.weight(.medium))
-                .tabularDigits()
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2)
-                .background(DesignTokens.mutedTagBackground, in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
 
-                Spacer()
+                    Text(Formatters.dateTime(group.captureDate ?? group.items.first?.creationDate))
+                        .font(.caption)
+                        .tabularDigits()
+                        .foregroundStyle(.secondary)
+                        .noWrap()
+
+                    Text("· \(group.items.count) ảnh")
+                        .font(.caption)
+                        .tabularDigits()
+                        .foregroundStyle(.secondary)
+                        .noWrap()
+
+                    HStack(spacing: 4) {
+                        Text("Giữ \(kept.count)")
+                            .foregroundStyle(DesignTokens.keep)
+                        Text("·")
+                            .foregroundStyle(.tertiary)
+                        Text("Xóa \(deleteCount)")
+                            .foregroundStyle(deleteCount > 0 ? DesignTokens.destructive : .secondary)
+                    }
+                    .font(.caption.weight(.medium))
+                    .tabularDigits()
+                    .noWrap()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(DesignTokens.mutedTagBackground, in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
+                }
 
                 Button("Giữ cả nhóm") {
                     viewModel.keepAllInGroup(group)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .noWrap()
                 .disabled(allKeptInGroup || viewModel.isPerformingAction)
 
                 Button("Chỉ giữ đẹp nhất") {
@@ -361,6 +364,7 @@ public struct SimilarPickerView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .noWrap()
                 .disabled(viewModel.isPerformingAction)
 
                 Button("Mở 1 nhóm") {
@@ -368,12 +372,14 @@ public struct SimilarPickerView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .noWrap()
 
                 Button(allKeptPicked ? "Đã lưu chọn" : "Lưu ảnh giữ") {
                     Task { await viewModel.toggleCuratedForKept(in: group) }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .noWrap()
                 .disabled(kept.isEmpty || viewModel.isPerformingAction)
 
                 Button("Chốt nhóm này") {
@@ -382,8 +388,10 @@ public struct SimilarPickerView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(deleteCount > 0 ? DesignTokens.keep : DesignTokens.accent)
                 .controlSize(.small)
+                .noWrap()
                 .disabled(viewModel.isPerformingAction)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             // Fixed-height horizontal LazyHStack inside outer LazyVStack (zero nested grids!)
             ScrollView(.horizontal, showsIndicators: false) {
@@ -430,12 +438,13 @@ public struct SimilarPickerView: View {
     private var multiGroupBottomBar: some View {
         let summary = viewModel.allGroupsSelectionSummary
 
-        return HStack(spacing: 12) {
+        return FlowLayout(spacing: 10, lineSpacing: 6) {
             HStack(spacing: 8) {
                 Text("Đang giữ: \(summary.keptCount) ảnh")
                     .font(.callout.weight(.medium))
                     .tabularDigits()
                     .foregroundStyle(DesignTokens.keep)
+                    .noWrap()
 
                 Text("·")
                     .foregroundStyle(.tertiary)
@@ -444,21 +453,22 @@ public struct SimilarPickerView: View {
                     .font(.callout.weight(.medium))
                     .tabularDigits()
                     .foregroundStyle(summary.deleteCount > 0 ? DesignTokens.destructive : .secondary)
+                    .noWrap()
 
                 if summary.freedBytes > 0 {
                     Text("(ước tính giảm ~\(Formatters.fileSize(summary.freedBytes)))")
                         .font(.callout)
                         .tabularDigits()
                         .foregroundStyle(.secondary)
+                        .noWrap()
                 }
             }
-
-            Spacer()
 
             Button("Thêm tất cả ảnh giữ vào Chọn ảnh") {
                 Task { await viewModel.addAllKeptPhotosToCurated() }
             }
             .buttonStyle(.bordered)
+            .noWrap()
             .disabled(summary.keptCount == 0 || viewModel.isPerformingAction)
 
             Button("Xóa tất cả \(summary.deleteCount) ảnh trùng đã đánh dấu") {
@@ -467,8 +477,10 @@ public struct SimilarPickerView: View {
             .buttonStyle(.borderedProminent)
             .tint(DesignTokens.destructive)
             .controlSize(.regular)
+            .noWrap()
             .disabled(summary.deleteCount == 0 || viewModel.isPerformingAction)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 10)
         .background(DesignTokens.panelBackground)
@@ -855,30 +867,32 @@ public struct SimilarPickerView: View {
         let deleteCount = max(0, group.items.count - kept.count)
         let allKeptPicked = viewModel.areAllKeptInCurated(for: group)
 
-        HStack(spacing: 10) {
+        FlowLayout(spacing: 10, lineSpacing: 6) {
             Button("Nhóm trước (←)") {
                 viewModel.previousGroup()
             }
             .buttonStyle(.bordered)
+            .noWrap()
             .disabled(viewModel.similarGroups.count <= 1 || viewModel.isPerformingAction)
 
             Button("Bỏ qua (→)") {
                 viewModel.nextGroup()
             }
             .buttonStyle(.bordered)
+            .noWrap()
             .disabled(viewModel.similarGroups.count <= 1 || viewModel.isPerformingAction)
 
             Button("Xem lớn (Space)") {
                 viewModel.openQuickLookForHighlightedPhoto()
             }
             .buttonStyle(.bordered)
-
-            Spacer()
+            .noWrap()
 
             Button(allKeptPicked ? "Đã lưu chọn (H)" : "Lưu ảnh giữ (H)") {
                 Task { await viewModel.toggleCuratedForCurrentGroupKept() }
             }
             .buttonStyle(.bordered)
+            .noWrap()
             .disabled(kept.isEmpty || viewModel.isPerformingAction)
 
             Button {
@@ -895,12 +909,15 @@ public struct SimilarPickerView: View {
                 }()
                 Text(title)
                     .font(.callout.weight(.semibold))
+                    .noWrap()
             }
             .buttonStyle(.borderedProminent)
             .tint(deleteCount > 0 ? DesignTokens.keep : DesignTokens.accent)
             .controlSize(.regular)
+            .noWrap()
             .disabled(viewModel.isPerformingAction)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 10)
         .background(DesignTokens.panelBackground)

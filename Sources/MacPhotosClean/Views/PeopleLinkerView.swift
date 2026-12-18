@@ -262,21 +262,24 @@ public struct PeopleLinkerView: View {
     // MARK: - Active Group Header Bar
 
     private var activeGroupHeaderBar: some View {
-        HStack(spacing: 12) {
-            TextField("Đặt tên người (VD: Bạn gái, Mình...)", text: $viewModel.activePersonName)
+        FlowLayout(spacing: 10, lineSpacing: 8) {
+            TextField(viewModel.t("Đặt tên người (VD: Bạn gái, Mình...)", "Person name..."), text: $viewModel.activePersonName)
                 .textFieldStyle(.roundedBorder)
-                .frame(minWidth: 200, maxWidth: 280)
+                .frame(width: 210)
                 .onSubmit {
                     Task { await viewModel.saveActivePersonGroup() }
                 }
 
             StudioBadge(
-                "Đang khớp \(viewModel.activePersonMatches.count) ảnh từ \(viewModel.activePersonSeeds.count) mẫu mặt",
+                viewModel.t(
+                    "Khớp \(viewModel.activePersonMatches.count) ảnh · \(viewModel.activePersonSeeds.count) mẫu",
+                    "\(viewModel.activePersonMatches.count) photos · \(viewModel.activePersonSeeds.count) seeds"
+                ),
                 tint: DesignTokens.accent
             )
 
             Toggle(
-                "Chỉ ảnh chụp 1 mình",
+                viewModel.t("Chỉ ảnh chụp 1 mình", "Solo only"),
                 isOn: Binding(
                     get: { viewModel.activePersonSoloOnly },
                     set: { _ in
@@ -286,10 +289,11 @@ public struct PeopleLinkerView: View {
             )
             .toggleStyle(.checkbox)
             .font(.callout)
+            .noWrap()
             .help("Bật để ẩn các ảnh chụp chung nhiều người (chỉ hiện ảnh có duy nhất 1 khuôn mặt).")
 
             Toggle(
-                "Ẩn mặt nhỏ / góc ảnh (PiP)",
+                viewModel.t("Ẩn mặt nhỏ / góc ảnh (PiP)", "Hide corner PiP"),
                 isOn: Binding(
                     get: { viewModel.activePersonHideTinyFaces },
                     set: { _ in
@@ -299,20 +303,21 @@ public struct PeopleLinkerView: View {
             )
             .toggleStyle(.checkbox)
             .font(.callout)
+            .noWrap()
             .help("Chỉ ẩn các khuôn mặt nhỏ nằm sát góc ảnh (như khung gọi video/PiP), vẫn giữ nguyên 100% ảnh toàn thân đi biển và du lịch.")
-
-            Spacer()
 
             Button(viewModel.t("Tạo nhóm mới", "New Group")) {
                 rightSubTab = .matched
                 viewModel.startNewPersonBuilder()
             }
             .buttonStyle(.bordered)
+            .noWrap()
 
             Button(viewModel.t("Đưa sang Chọn ảnh & Video", "Send to Story & Video")) {
                 viewModel.sendActivePersonMatchesToStoryPicker()
             }
             .buttonStyle(.bordered)
+            .noWrap()
             .disabled(viewModel.activePersonMatches.isEmpty)
 
             Button {
@@ -320,6 +325,7 @@ public struct PeopleLinkerView: View {
             } label: {
                 Text(viewModel.t("Lưu người này", "Save Person"))
                     .font(.callout.weight(.semibold))
+                    .noWrap()
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
                     .background(DesignTokens.accentGradient, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius))
@@ -328,6 +334,7 @@ public struct PeopleLinkerView: View {
             .buttonStyle(.plain)
             .disabled(viewModel.activePersonSeeds.isEmpty)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 11)
         .background(DesignTokens.panelBackground)
@@ -443,9 +450,9 @@ public struct PeopleLinkerView: View {
     // MARK: - Sub-Tab Switcher
 
     private var stageSubTabBar: some View {
-        HStack(spacing: 8) {
+        FlowLayout(spacing: 10, lineSpacing: 6) {
             QuietFilterChip(
-                title: "Ảnh đã gom",
+                title: viewModel.t("Ảnh đã gom", "Matched Photos"),
                 count: viewModel.activePersonMatches.count,
                 isSelected: rightSubTab == .matched
             ) {
@@ -453,25 +460,24 @@ public struct PeopleLinkerView: View {
             }
 
             QuietFilterChip(
-                title: "Tìm & Link ảnh bị hụt",
+                title: viewModel.t("Tìm & Link ảnh bị hụt", "Find & Link Missed"),
                 count: viewModel.unmatchedPhotosWithFaces.count,
                 isSelected: rightSubTab == .unmatched
             ) {
                 rightSubTab = .unmatched
             }
 
-            Spacer()
-
             if rightSubTab == .matched {
-                Text("Double-click xem lớn · Bấm dấu X trên ảnh sai để loại vĩnh viễn khỏi nhóm")
+                Text(viewModel.t("Double-click xem lớn · Bấm dấu X trên ảnh sai để loại khỏi nhóm", "Double-click to preview · Click X to exclude wrong matches"))
                     .font(.caption)
                     .foregroundStyle(DesignTokens.secondaryText)
             } else {
-                Text("Bấm vào ảnh bị hụt để liên kết khuôn mặt mới và tự động kéo thêm ảnh cùng góc chụp")
+                Text(viewModel.t("Bấm ảnh bị hụt để liên kết mẫu mặt mới và kéo thêm ảnh cùng góc chụp", "Click any missed photo to link its face and pull in similar angles"))
                     .font(.caption)
                     .foregroundStyle(DesignTokens.secondaryText)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 9)
         .background(DesignTokens.canvasBackground)

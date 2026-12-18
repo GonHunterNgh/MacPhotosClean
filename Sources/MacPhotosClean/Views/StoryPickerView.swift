@@ -159,12 +159,13 @@ public struct StoryPickerView: View {
                 }
             }
 
-            // Auto-pick parameters row
-            HStack(spacing: 12) {
+            // Auto-pick parameters row (wraps cleanly at narrow widths)
+            FlowLayout(spacing: 10, lineSpacing: 8) {
                 HStack(spacing: 6) {
-                    Text("Số ảnh mục tiêu:")
+                    Text(viewModel.t("Số ảnh mục tiêu:", "Target count:"))
                         .font(.callout)
                         .foregroundStyle(DesignTokens.secondaryText)
+                        .noWrap()
                     Picker("Số ảnh mục tiêu", selection: $viewModel.storyTargetCount) {
                         ForEach(targetCountOptions, id: \.self) { count in
                             Text("\(count) ảnh").tag(count)
@@ -172,33 +173,35 @@ public struct StoryPickerView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(width: 256)
+                    .frame(width: 248)
                 }
 
-                Toggle("Tránh nhắm mắt", isOn: $viewModel.storyExcludeClosedEyes)
+                Toggle(viewModel.t("Tránh nhắm mắt", "Avoid closed eyes"), isOn: $viewModel.storyExcludeClosedEyes)
                     .toggleStyle(.checkbox)
                     .font(.callout)
+                    .noWrap()
 
-                Toggle("Kèm ảnh toàn thân/cảnh cùng chuyến đi", isOn: $viewModel.storyIncludeSameTripPhotos)
+                Toggle(viewModel.t("Kèm ảnh toàn thân/cảnh cùng chuyến đi", "Include same-trip scenic/full-body"), isOn: $viewModel.storyIncludeSameTripPhotos)
                     .toggleStyle(.checkbox)
                     .font(.callout)
+                    .noWrap()
                     .help("Giữ lại cả ảnh chụp xa, chụp sau lưng hoặc toàn thân ở biển/du lịch trong cùng ngày đi chơi với người đã chọn")
 
                 if !viewModel.storySelectedPersonIDs.isEmpty {
-                    Button("Bỏ chọn người") {
+                    Button(viewModel.t("Bỏ chọn người", "Clear People")) {
                         viewModel.storySelectedPersonIDs.removeAll()
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .noWrap()
                 }
-
-                Spacer()
 
                 Button {
                     viewModel.runStoryAutoPick()
                 } label: {
                     Text(viewModel.t("Tự chọn ảnh đẹp", "Auto-Pick Best"))
                         .font(.callout.weight(.semibold))
+                        .noWrap()
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)
                         .background(DesignTokens.accentGradient, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius))
@@ -208,6 +211,7 @@ public struct StoryPickerView: View {
                 .opacity((viewModel.allPhotos.isEmpty || viewModel.isScanning || viewModel.isExportingVideo) ? 0.45 : 1.0)
                 .disabled(viewModel.allPhotos.isEmpty || viewModel.isScanning || viewModel.isExportingVideo)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 11)
@@ -217,25 +221,28 @@ public struct StoryPickerView: View {
     // MARK: - Timeline Header Bar
 
     private var timelineHeaderBar: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
                 Text("Đã chọn \(viewModel.storyPickedPhotos.count) ảnh · \(viewModel.storyOrderMode.rawValue)")
                     .font(.callout.weight(.semibold))
                     .foregroundStyle(DesignTokens.primaryText)
                     .tabularDigits()
+                    .noWrap()
+
                 if !viewModel.storyPickedPhotos.isEmpty {
                     Text(
-                        "Tổng dung lượng ~\(Formatters.fileSize(viewModel.totalStoryPickedBytes)) · Video dự kiến \(Formatters.duration(viewModel.estimatedStoryVideoDurationSeconds))"
+                        "· ~\(Formatters.fileSize(viewModel.totalStoryPickedBytes)) · Video ~\(Formatters.duration(viewModel.estimatedStoryVideoDurationSeconds))"
                     )
                     .font(.caption)
                     .foregroundStyle(DesignTokens.secondaryText)
                     .tabularDigits()
+                    .noWrap()
                 }
+
+                Spacer(minLength: 8)
             }
 
-            Spacer()
-
-            HStack(spacing: 6) {
+            FlowLayout(spacing: 8, lineSpacing: 8) {
                 Picker(
                     "Thứ tự ảnh",
                     selection: Binding(
@@ -248,49 +255,50 @@ public struct StoryPickerView: View {
                     }
                 }
                 .labelsHidden()
-                .frame(width: 112)
+                .frame(width: 118)
                 .disabled(viewModel.storyPickedPhotos.count < 2 || viewModel.isExportingVideo)
 
                 Button(viewModel.t("Xáo trộn", "Shuffle")) {
                     viewModel.shuffleStoryPickedPhotos()
                 }
                 .buttonStyle(.bordered)
+                .noWrap()
                 .disabled(viewModel.storyPickedPhotos.count < 2 || viewModel.isExportingVideo)
                 .help(viewModel.t("Xáo trộn ngẫu nhiên thứ tự ảnh (áp dụng cho cả xuất thư mục và video 1080p)", "Shuffle photo order for folder export and 1080p video"))
-            }
 
-            Rectangle()
-                .fill(DesignTokens.hairline)
-                .frame(width: 1, height: 18)
+                HStack(spacing: 6) {
+                    Text(viewModel.t("Tên album Photos:", "Photos Album:"))
+                        .font(.caption)
+                        .foregroundStyle(DesignTokens.secondaryText)
+                        .noWrap()
+                    TextField("Best Moments", text: $viewModel.pickedAlbumName)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 150)
+                        .disabled(viewModel.isFolderScope)
+                        .onSubmit {
+                            viewModel.persistScanPreferences()
+                        }
+                }
 
-            HStack(spacing: 6) {
-                Text(viewModel.t("Tên album Photos:", "Photos Album:"))
-                    .font(.caption)
-                    .foregroundStyle(DesignTokens.secondaryText)
-                TextField("Best Moments", text: $viewModel.pickedAlbumName)
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 145)
-                    .disabled(viewModel.isFolderScope)
-                    .onSubmit {
-                        viewModel.persistScanPreferences()
-                    }
-            }
+                Button(
+                    viewModel.isSyncingStoryAlbum
+                        ? viewModel.t("Đang lưu...", "Saving...")
+                        : viewModel.t("Lưu vào Album Photos", "Save to Photos Album")
+                ) {
+                    Task { await viewModel.syncStoryPickToPhotosAlbum() }
+                }
+                .buttonStyle(.bordered)
+                .noWrap()
+                .disabled(viewModel.isFolderScope || viewModel.storyPickedPhotos.isEmpty || viewModel.isSyncingStoryAlbum || viewModel.isPerformingAction)
 
-            Button(
-                viewModel.isSyncingStoryAlbum
-                    ? viewModel.t("Đang lưu...", "Saving...")
-                    : viewModel.t("Lưu vào Album Photos", "Save to Photos Album")
-            ) {
-                Task { await viewModel.syncStoryPickToPhotosAlbum() }
+                Button(viewModel.t("Xóa danh sách", "Clear List")) {
+                    viewModel.clearStoryPick()
+                }
+                .buttonStyle(.bordered)
+                .noWrap()
+                .disabled(viewModel.storyPickedPhotos.isEmpty || viewModel.isExportingVideo)
             }
-            .buttonStyle(.bordered)
-            .disabled(viewModel.isFolderScope || viewModel.storyPickedPhotos.isEmpty || viewModel.isSyncingStoryAlbum || viewModel.isPerformingAction)
-
-            Button(viewModel.t("Xóa danh sách", "Clear List")) {
-                viewModel.clearStoryPick()
-            }
-            .buttonStyle(.bordered)
-            .disabled(viewModel.storyPickedPhotos.isEmpty || viewModel.isExportingVideo)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, DesignTokens.barVerticalPadding)
@@ -398,12 +406,13 @@ public struct StoryPickerView: View {
     // MARK: - Bottom Video & Export Studio Bar
 
     private var bottomStudioBar: some View {
-        VStack(spacing: 9) {
-            HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 9) {
+            FlowLayout(spacing: 10, lineSpacing: 8) {
                 HStack(spacing: 6) {
-                    Text("Thời lượng/ảnh:")
+                    Text(viewModel.t("Thời lượng/ảnh:", "Sec/photo:"))
                         .font(.caption)
                         .foregroundStyle(DesignTokens.secondaryText)
+                        .noWrap()
                     Picker("Thời lượng mỗi ảnh", selection: $viewModel.storyVideoSecondsPerPhoto) {
                         ForEach(secondsPerPhotoOptions, id: \.self) { sec in
                             Text("\(Int(sec))s").tag(sec)
@@ -418,24 +427,27 @@ public struct StoryPickerView: View {
                 Toggle("Ken Burns", isOn: $viewModel.storyVideoEnableKenBurns)
                     .toggleStyle(.checkbox)
                     .font(.caption)
+                    .noWrap()
                     .disabled(viewModel.isExportingVideo)
 
-                Toggle("Hiện ngày chụp", isOn: $viewModel.storyVideoShowDate)
+                Toggle(viewModel.t("Hiện ngày chụp", "Show Date"), isOn: $viewModel.storyVideoShowDate)
                     .toggleStyle(.checkbox)
                     .font(.caption)
+                    .noWrap()
                     .disabled(viewModel.isExportingVideo)
 
-                TextField("Tiêu đề mở đầu (tùy chọn)", text: $viewModel.storyVideoTitle)
+                TextField(viewModel.t("Tiêu đề mở đầu (tùy chọn)", "Opening title (optional)"), text: $viewModel.storyVideoTitle)
                     .textFieldStyle(.roundedBorder)
-                    .frame(minWidth: 160, maxWidth: 220)
+                    .frame(width: 190)
                     .disabled(viewModel.isExportingVideo)
 
                 HStack(spacing: 6) {
-                    Button("Chọn nhạc nền") {
+                    Button(viewModel.t("Chọn nhạc nền", "Background Music")) {
                         chooseBackgroundMusic()
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .noWrap()
                     .disabled(viewModel.isExportingVideo)
 
                     if let musicURL = viewModel.storyVideoMusicURL {
@@ -462,23 +474,10 @@ public struct StoryPickerView: View {
                         .background(DesignTokens.mutedTagBackground, in: RoundedRectangle(cornerRadius: DesignTokens.tagRadius))
                     }
                 }
-
-                Spacer()
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            HStack(spacing: 10) {
-                Text(
-                    viewModel.t(
-                        "Xuất ảnh gốc đánh số thứ tự theo ngày chụp hoặc dựng video 1080p offline bằng AVFoundation.",
-                        "Export chronologically numbered originals or render an offline 1080p MP4 video via AVFoundation."
-                    )
-                )
-                .font(.caption)
-                .foregroundStyle(DesignTokens.secondaryText)
-                .lineLimit(1)
-
-                Spacer()
-
+            FlowLayout(spacing: 10, lineSpacing: 8) {
                 Button(
                     viewModel.isExportingNumberedPhotos
                         ? viewModel.t("Đang xuất thư mục...", "Exporting Folder...")
@@ -487,6 +486,7 @@ public struct StoryPickerView: View {
                     chooseFolderAndExportNumbered()
                 }
                 .buttonStyle(.bordered)
+                .noWrap()
                 .disabled(viewModel.storyPickedPhotos.isEmpty || viewModel.isExportingNumberedPhotos || viewModel.isExportingVideo)
 
                 if viewModel.isExportingVideo {
@@ -495,12 +495,14 @@ public struct StoryPickerView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(DesignTokens.destructive)
+                    .noWrap()
                 } else {
                     Button {
                         chooseDestinationAndExportVideo()
                     } label: {
                         Text(viewModel.t("Tạo Video (.mp4 1080p)", "Create 1080p MP4 Video"))
                             .font(.callout.weight(.semibold))
+                            .noWrap()
                             .padding(.horizontal, 14)
                             .padding(.vertical, 6)
                             .background(DesignTokens.accentGradient, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius))
@@ -510,7 +512,17 @@ public struct StoryPickerView: View {
                     .opacity((viewModel.storyPickedPhotos.isEmpty || viewModel.isExportingNumberedPhotos) ? 0.45 : 1.0)
                     .disabled(viewModel.storyPickedPhotos.isEmpty || viewModel.isExportingNumberedPhotos)
                 }
+
+                Text(
+                    viewModel.t(
+                        "Xuất ảnh gốc đánh số theo thứ tự hoặc dựng video 1080p offline.",
+                        "Export numbered originals or render an offline 1080p MP4 video."
+                    )
+                )
+                .font(.caption)
+                .foregroundStyle(DesignTokens.secondaryText)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 10)

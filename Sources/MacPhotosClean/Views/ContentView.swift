@@ -511,54 +511,56 @@ public struct ContentView: View {
     // MARK: - Compact Single-Row Top Bar
 
     private var compactTopBar: some View {
-        HStack(spacing: 12) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    showSidebar.toggle()
-                }
-            } label: {
-                Image(systemName: "sidebar.left")
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(DesignTokens.secondaryText)
-                    .frame(width: 26, height: 24)
-                    .background(DesignTokens.cardSurface, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: DesignTokens.controlRadius)
-                            .stroke(DesignTokens.hairline, lineWidth: 1)
-                    )
-            }
-            .buttonStyle(.plain)
-            .help(showSidebar ? viewModel.t("Ẩn thanh bên", "Hide Sidebar") : viewModel.t("Hiện thanh bên", "Show Sidebar"))
-
-            HStack(spacing: 8) {
-                Text(L10n.scopeLabel(viewModel.appLanguage))
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(DesignTokens.secondaryText)
-                    .fixedSize()
-
-                Picker(L10n.scopeLabel(viewModel.appLanguage), selection: $viewModel.selectedScope) {
-                    Text(ScopeOption.last30Days.label(lang: viewModel.appLanguage)).tag(ScopeOption.last30Days)
-                    Text(ScopeOption.last90Days.label(lang: viewModel.appLanguage)).tag(ScopeOption.last90Days)
-                    Text(ScopeOption.lastYear.label(lang: viewModel.appLanguage)).tag(ScopeOption.lastYear)
-                    Text(ScopeOption.allPhotos.label(lang: viewModel.appLanguage)).tag(ScopeOption.allPhotos)
-
-                    if let folderURL = viewModel.externalFolderURL {
-                        Divider()
-                        Text(ScopeOption.folder(folderURL).label(lang: viewModel.appLanguage))
-                            .tag(ScopeOption.folder(folderURL))
+        HStack(alignment: .center, spacing: 12) {
+            FlowLayout(spacing: 8, lineSpacing: 6) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        showSidebar.toggle()
                     }
+                } label: {
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(DesignTokens.secondaryText)
+                        .frame(width: 26, height: 24)
+                        .background(DesignTokens.cardSurface, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: DesignTokens.controlRadius)
+                                .stroke(DesignTokens.hairline, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help(showSidebar ? viewModel.t("Ẩn thanh bên", "Hide Sidebar") : viewModel.t("Hiện thanh bên", "Show Sidebar"))
 
-                    if !viewModel.albums.isEmpty {
-                        Divider()
-                        ForEach(viewModel.albums) { album in
-                            Text("\(album.title) (\(album.count))")
-                                .tag(ScopeOption.album(id: album.id, title: album.title))
+                HStack(spacing: 6) {
+                    Text(L10n.scopeLabel(viewModel.appLanguage))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DesignTokens.secondaryText)
+                        .noWrap()
+
+                    Picker(L10n.scopeLabel(viewModel.appLanguage), selection: $viewModel.selectedScope) {
+                        Text(ScopeOption.last30Days.label(lang: viewModel.appLanguage)).tag(ScopeOption.last30Days)
+                        Text(ScopeOption.last90Days.label(lang: viewModel.appLanguage)).tag(ScopeOption.last90Days)
+                        Text(ScopeOption.lastYear.label(lang: viewModel.appLanguage)).tag(ScopeOption.lastYear)
+                        Text(ScopeOption.allPhotos.label(lang: viewModel.appLanguage)).tag(ScopeOption.allPhotos)
+
+                        if let folderURL = viewModel.externalFolderURL {
+                            Divider()
+                            Text(ScopeOption.folder(folderURL).label(lang: viewModel.appLanguage))
+                                .tag(ScopeOption.folder(folderURL))
+                        }
+
+                        if !viewModel.albums.isEmpty {
+                            Divider()
+                            ForEach(viewModel.albums) { album in
+                                Text("\(album.title) (\(album.count))")
+                                    .tag(ScopeOption.album(id: album.id, title: album.title))
+                            }
                         }
                     }
+                    .labelsHidden()
+                    .frame(width: 190)
+                    .disabled(viewModel.isScanning)
                 }
-                .labelsHidden()
-                .frame(width: 190)
-                .disabled(viewModel.isScanning)
 
                 Button {
                     pickExternalFolder()
@@ -568,18 +570,16 @@ public struct ContentView: View {
                             .font(.system(size: 11, weight: .medium))
                         Text(L10n.openFolderButton(viewModel.appLanguage))
                             .font(.caption.weight(.medium))
-                            .lineLimit(1)
-                            .fixedSize()
+                            .noWrap()
                     }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .fixedSize()
+                .noWrap()
                 .disabled(viewModel.isScanning)
                 .help(viewModel.t("Quét ảnh từ thư mục ngoài hoặc thẻ nhớ / ổ cứng ngoài (không cần nhập vào Apple Photos)", "Scan photos from a local folder, SD card, or external drive"))
             }
-
-            Spacer(minLength: 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if viewModel.isScanning {
                 Button(L10n.stopScan(viewModel.appLanguage)) {
@@ -588,22 +588,21 @@ public struct ContentView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(DesignTokens.destructive)
                 .controlSize(.regular)
-                .fixedSize()
+                .noWrap()
             } else {
                 Button {
                     viewModel.startScan()
                 } label: {
                     Text(L10n.scanNow(viewModel.appLanguage))
                         .font(.callout.weight(.semibold))
-                        .lineLimit(1)
-                        .fixedSize()
+                        .noWrap()
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)
                         .background(DesignTokens.accentGradient, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius))
                         .foregroundStyle(.white)
                 }
                 .buttonStyle(.plain)
-                .fixedSize()
+                .noWrap()
                 .disabled(viewModel.isPerformingAction || viewModel.isCompressing)
                 .opacity((viewModel.isPerformingAction || viewModel.isCompressing) ? 0.5 : 1.0)
             }

@@ -89,38 +89,37 @@ public struct StorageInsightsView: View {
     // MARK: - Header Summary Band
 
     private func headerSummaryBar(_ breakdown: StorageBreakdown) -> some View {
-        HStack(spacing: 16) {
+        FlowLayout(spacing: 12, lineSpacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(viewModel.t("Phân tích dung lượng", "Storage Insights"))
                     .font(.title3.weight(.bold))
                     .foregroundStyle(DesignTokens.primaryText)
+                    .noWrap()
                 Text(
                     viewModel.t(
-                        "Tổng hợp dung lượng từ \(viewModel.allPhotos.count) ảnh & video trong phạm vi đã quét.",
-                        "Storage analysis across \(viewModel.allPhotos.count) scanned photos & videos."
+                        "Tổng hợp từ \(viewModel.allPhotos.count) ảnh & video đã quét.",
+                        "Analysis across \(viewModel.allPhotos.count) scanned items."
                     )
                 )
                 .font(.caption)
                 .foregroundStyle(DesignTokens.secondaryText)
                 .tabularDigits()
+                .noWrap()
             }
 
-            Spacer()
+            kpiBlock(
+                label: viewModel.t("Tổng dung lượng đã quét", "Total Scanned"),
+                value: Formatters.fileSize(breakdown.totalScannedBytes),
+                tint: DesignTokens.primaryText
+            )
 
-            HStack(spacing: 12) {
-                kpiBlock(
-                    label: viewModel.t("Tổng dung lượng đã quét", "Total Scanned"),
-                    value: Formatters.fileSize(breakdown.totalScannedBytes),
-                    tint: DesignTokens.primaryText
-                )
-
-                kpiBlock(
-                    label: viewModel.t("Ước tính có thể giải phóng", "Estimated Reclaimable"),
-                    value: Formatters.fileSize(breakdown.reclaimableBytes),
-                    tint: breakdown.reclaimableBytes > 0 ? DesignTokens.keep : DesignTokens.secondaryText
-                )
-            }
+            kpiBlock(
+                label: viewModel.t("Ước tính có thể giải phóng", "Estimated Reclaimable"),
+                value: Formatters.fileSize(breakdown.reclaimableBytes),
+                tint: breakdown.reclaimableBytes > 0 ? DesignTokens.keep : DesignTokens.secondaryText
+            )
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 12)
         .background(DesignTokens.panelBackground)
@@ -131,10 +130,12 @@ public struct StorageInsightsView: View {
             Text(label)
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(DesignTokens.secondaryText)
+                .noWrap()
             Text(value)
                 .font(.title3.weight(.bold))
                 .foregroundStyle(tint)
                 .tabularDigits()
+                .noWrap()
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)

@@ -175,7 +175,7 @@ public struct InteractiveWalkthroughOverlay: View {
         isLastStep: Bool
     ) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            // Header: Step pill + clickable progress dots + prominent Skip button
+            // Header: Step pill + tab title + prominent Skip button
             HStack(spacing: 8) {
                 StudioBadge(
                     viewModel.t(
@@ -198,7 +198,26 @@ public struct InteractiveWalkthroughOverlay: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .noWrap()
                 .help(viewModel.t("Đóng hướng dẫn ngay (Esc)", "Skip tour immediately (Esc)"))
+            }
+
+            if viewModel.isShowingSampleTourData {
+                HStack(spacing: 6) {
+                    StudioBadge(
+                        viewModel.t("Dữ liệu mẫu minh họa", "Interactive Sample Data"),
+                        tint: DesignTokens.warning
+                    )
+                    Text(
+                        viewModel.t(
+                            "Tự động ẩn khi bạn hoàn tất hoặc bấm Bỏ qua.",
+                            "Clears automatically when you finish or skip."
+                        )
+                    )
+                    .font(.caption2)
+                    .foregroundStyle(DesignTokens.secondaryText)
+                    .lineLimit(1)
+                }
             }
 
             // Clickable step progress dots

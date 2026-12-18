@@ -125,8 +125,8 @@ public struct JunkCleanerView: View {
     // MARK: - Filter Chips & Action Toolbar
 
     private var filterAndActionBar: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
+            FlowLayout(spacing: 8, lineSpacing: 6) {
                 ForEach(JunkFilter.allOptions) { filter in
                     QuietFilterChip(
                         title: filter.title,
@@ -139,9 +139,8 @@ public struct JunkCleanerView: View {
                             viewModel.focusedJunkID = first.id
                         }
                     }
+                    .noWrap()
                 }
-
-                Spacer()
 
                 Picker("Lọc theo người", selection: $viewModel.junkPeopleFilter) {
                     ForEach(JunkPeopleFilter.allCases) { option in
@@ -152,14 +151,16 @@ public struct JunkCleanerView: View {
                 .labelsHidden()
                 .frame(width: 270)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            HStack(spacing: 8) {
+            FlowLayout(spacing: 8, lineSpacing: 6) {
                 Button("Chọn tất cả không phải người (\(viewModel.nonPeopleJunkCount))") {
                     viewModel.selectAllNonPeopleJunk()
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(DesignTokens.accent)
                 .controlSize(.small)
+                .noWrap()
                 .disabled(viewModel.nonPeopleJunkCount == 0 || viewModel.isPerformingAction)
 
                 Button("Chọn tất cả") {
@@ -167,6 +168,7 @@ public struct JunkCleanerView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .noWrap()
                 .disabled(viewModel.filteredJunkItems.isEmpty || viewModel.isPerformingAction)
 
                 Button("Bỏ chọn") {
@@ -174,31 +176,30 @@ public struct JunkCleanerView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .noWrap()
                 .disabled(viewModel.selectedJunkIDs.isEmpty || viewModel.isPerformingAction)
-
-                Divider()
-                    .frame(height: 16)
 
                 if viewModel.selectedJunkIDs.isEmpty {
                     Text("Hiển thị \(viewModel.filteredJunkItems.count) mục")
                         .font(.callout)
                         .tabularDigits()
                         .foregroundStyle(.secondary)
+                        .noWrap()
                 } else {
                     HStack(spacing: 6) {
                         Text("Đã chọn \(viewModel.selectedJunkIDs.count) mục")
                             .font(.callout.weight(.medium))
                             .tabularDigits()
+                            .noWrap()
                         Text("·")
                             .foregroundStyle(.secondary)
                         Text("Tiết kiệm ~\(Formatters.fileSize(viewModel.selectedJunkBytes))")
                             .font(.callout.weight(.medium))
                             .tabularDigits()
                             .foregroundStyle(DesignTokens.keep)
+                            .noWrap()
                     }
                 }
-
-                Spacer()
 
                 Button("Chuyển \(viewModel.selectedJunkIDs.count) ảnh vào Đã xóa gần đây") {
                     showDeleteConfirm = true
@@ -206,8 +207,10 @@ public struct JunkCleanerView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(DesignTokens.destructive)
                 .controlSize(.regular)
+                .noWrap()
                 .disabled(viewModel.selectedJunkIDs.isEmpty || viewModel.isPerformingAction)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, DesignTokens.barVerticalPadding)

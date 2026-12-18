@@ -268,6 +268,11 @@ public extension View {
         self.monospacedDigit()
     }
 
+    /// Prevents toolbar labels and buttons from ever wrapping vertically letter-by-letter or shrinking into `...`.
+    func noWrap() -> some View {
+        self.lineLimit(1).fixedSize(horizontal: true, vertical: false)
+    }
+
     /// Registers this view's bounds as a live spotlight anchor for the Interactive Walkthrough.
     func coachmarkTarget(_ target: CoachmarkTarget) -> some View {
         self.anchorPreference(key: CoachmarkTargetPreferenceKey.self, value: .bounds) { [target: $0] }
@@ -293,6 +298,118 @@ public extension View {
                 onSingleClick()
             }
         }
+    }
+}
+
+/// Responsive horizontal flow layout that cleanly wraps overflowing toolbar controls onto the next row
+/// instead of crushing labels vertically letter-by-letter or shrinking buttons into `...`.
+public struct FlowLayout: Layout {
+    public var spacing: CGFloat
+    public var lineSpacing: CGFloat
+    public var alignment: VerticalAlignment
+
+    public init(
+        spacing: CGFloat = 8,
+        lineSpacing: CGFloat = 6,
+        alignment: VerticalAlignment = .center
+    ) {
+        self.spacing = spacing
+        self.lineSpacing = lineSpacing
+        self.alignment = alignment
+    }
+
+    public func sizeThatFits(
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        let rows = computeRows(maxWidth: maxWidth, subviews: subviews)
+        let totalHeight = rows.enumerated().reduce(CGFloat(0)) { partial, pair in
+            partial + pair.element.height + (pair.offset > 0 ? lineSpacing : 0)
+        }
+        let maxRowWidth = rows.map(\.width).max() ?? 0
+        let resolvedWidth = maxWidth.isFinite ? max(maxWidth, maxRowWidth) : maxRowWidth
+        return CGSize(width: resolvedWidth, height: totalHeight)
+    }
+
+    public func placeSubviews(
+        in bounds: CGRect,
+        proposal: ProposedViewSize,
+        subviews: Subviews,
+        cache: inout ()
+    ) {
+        let rows = computeRows(maxWidth: bounds.width, subviews: subviews)
+        var currentY = bounds.minY
+
+        for row in rows {
+            var currentX = bounds.minX
+            for item in row.items {
+                let yOffset: CGFloat
+                switch alignment {
+                case .top:
+                    yOffset = 0
+                case .bottom:
+                    yOffset = row.height - item.size.height
+                default:
+                    yOffset = (row.height - item.size.height) * 0.5
+                }
+                item.subview.place(
+                    at: CGPoint(x: currentX, y: currentY + yOffset),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(width: item.size.width, height: item.size.height)
+                )
+                currentX += item.size.width + spacing
+            }
+            currentY += row.height + lineSpacing
+        }
+    }
+
+    private struct RowItem {
+        let subview: LayoutSubview
+        let size: CGSize
+    }
+
+    private struct Row {
+        var items: [RowItem] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func computeRows(maxWidth: CGFloat, subviews: Subviews) -> [Row] {
+        guard !subviews.isEmpty else { return [] }
+        let limit = maxWidth > 0 ? maxWidth : .infinity
+        var rows: [Row] = []
+        var current = Row()
+
+        for subview in subviews {
+            let idealSize = subview.sizeThatFits(.unspecified)
+            let fittedSize: CGSize
+            if idealSize.width > limit && limit.isFinite {
+                fittedSize = subview.sizeThatFits(ProposedViewSize(width: limit, height: nil))
+            } else {
+                fittedSize = idealSize
+            }
+
+            let nextWidth = current.items.isEmpty ? fittedSize.width : (current.width + spacing + fittedSize.width)
+            if !current.items.isEmpty && nextWidth > limit {
+                rows.append(current)
+                current = Row(
+                    items: [RowItem(subview: subview, size: fittedSize)],
+                    width: fittedSize.width,
+                    height: fittedSize.height
+                )
+            } else {
+                current.items.append(RowItem(subview: subview, size: fittedSize))
+                current.width = nextWidth
+                current.height = max(current.height, fittedSize.height)
+            }
+        }
+
+        if !current.items.isEmpty {
+            rows.append(current)
+        }
+        return rows
     }
 }
 

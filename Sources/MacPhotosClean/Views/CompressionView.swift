@@ -123,42 +123,42 @@ public struct CompressionView: View {
 
     private var topControlsBar: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    ForEach(CompressionFilter.allCases) { filter in
-                        QuietFilterChip(
-                            title: filter.title(lang: viewModel.appLanguage),
-                            count: viewModel.compressionCount(for: filter),
-                            isSelected: viewModel.compressionFilter == filter
-                        ) {
-                            viewModel.compressionFilter = filter
-                        }
+            FlowLayout(spacing: 8, lineSpacing: 8) {
+                ForEach(CompressionFilter.allCases) { filter in
+                    QuietFilterChip(
+                        title: filter.title(lang: viewModel.appLanguage),
+                        count: viewModel.compressionCount(for: filter),
+                        isSelected: viewModel.compressionFilter == filter
+                    ) {
+                        viewModel.compressionFilter = filter
                     }
                 }
-
-                Spacer()
 
                 if viewModel.isLoadingCompressionSizes {
                     HStack(spacing: 6) {
                         ProgressView()
                             .controlSize(.small)
-                        Text("Đang đo dung lượng chính xác...")
+                        Text(viewModel.t("Đang đo dung lượng chính xác...", "Measuring exact sizes..."))
                             .font(.caption)
                             .foregroundStyle(DesignTokens.secondaryText)
+                            .noWrap()
                     }
                 }
 
-                Toggle("Bỏ qua Live Photo", isOn: $viewModel.skipLivePhotosInCompression)
+                Toggle(viewModel.t("Bỏ qua Live Photo", "Skip Live Photos"), isOn: $viewModel.skipLivePhotosInCompression)
                     .toggleStyle(.checkbox)
                     .font(.callout)
+                    .noWrap()
                     .disabled(viewModel.isCompressing)
                     .help("Mặc định BẬT để bảo vệ đoạn chuyển động 1.5 giây của Live Photo. Tắt tùy chọn này nếu bạn muốn nén Live Photo thành ảnh tĩnh HEIC.")
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            HStack(spacing: 12) {
-                Text("Mức nén:")
+            FlowLayout(spacing: 10, lineSpacing: 6) {
+                Text(viewModel.t("Mức nén:", "Preset:"))
                     .font(.callout)
                     .foregroundStyle(DesignTokens.secondaryText)
+                    .noWrap()
 
                 Picker("Mức nén", selection: $viewModel.compressionPreset) {
                     ForEach(CompressionPreset.allCases) { preset in
@@ -167,16 +167,14 @@ public struct CompressionView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(minWidth: 360, maxWidth: 440)
+                .frame(width: 390)
                 .disabled(viewModel.isCompressing)
 
                 Text(viewModel.compressionPreset.subtitle)
                     .font(.caption)
                     .foregroundStyle(DesignTokens.secondaryText)
-                    .lineLimit(1)
-
-                Spacer()
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, 10)
@@ -348,44 +346,43 @@ public struct CompressionView: View {
         candidatesCount: Int,
         savings: (originalBytes: Int64, estimatedBytes: Int64, savedBytes: Int64)
     ) -> some View {
-        HStack(spacing: 10) {
+        FlowLayout(spacing: 8, lineSpacing: 8) {
             if viewModel.selectedCompressionIDs.isEmpty {
-                Text("Chưa chọn mục nào · \(candidatesCount) tệp có thể nén")
+                Text(viewModel.t("Chưa chọn mục nào · \(candidatesCount) tệp có thể nén", "None selected · \(candidatesCount) candidates"))
                     .font(.callout)
                     .foregroundStyle(DesignTokens.secondaryText)
                     .tabularDigits()
+                    .noWrap()
             } else {
                 HStack(spacing: 6) {
-                    Text("Đã chọn \(viewModel.selectedCompressionIDs.count) mục")
+                    Text(viewModel.t("Đã chọn \(viewModel.selectedCompressionIDs.count) mục", "\(viewModel.selectedCompressionIDs.count) selected"))
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(DesignTokens.primaryText)
                         .tabularDigits()
+                        .noWrap()
                     Text("·")
                         .foregroundStyle(DesignTokens.secondaryText)
-                    Text("Ước tính giảm ~\(Formatters.fileSize(savings.savedBytes))")
+                    Text(viewModel.t("Ước tính giảm ~\(Formatters.fileSize(savings.savedBytes))", "Est. save ~\(Formatters.fileSize(savings.savedBytes))"))
                         .font(.callout.weight(.semibold))
                         .foregroundStyle(DesignTokens.keep)
                         .tabularDigits()
+                        .noWrap()
                 }
             }
-
-            Rectangle()
-                .fill(DesignTokens.hairline)
-                .frame(width: 1, height: 18)
 
             Button(viewModel.t("Chọn top 20 nặng nhất", "Select Top 20 Largest")) {
                 viewModel.selectTopHeaviestCompressionCandidates(20)
             }
             .buttonStyle(.bordered)
+            .noWrap()
             .disabled(candidatesCount == 0 || viewModel.isCompressing || viewModel.isPerformingAction)
 
             Button(viewModel.t("Bỏ chọn", "Deselect")) {
                 viewModel.clearCompressionSelection()
             }
             .buttonStyle(.bordered)
+            .noWrap()
             .disabled(viewModel.selectedCompressionIDs.isEmpty || viewModel.isCompressing)
-
-            Spacer()
 
             if viewModel.isCompressing {
                 Button(viewModel.t("Dừng", "Stop")) {
@@ -393,6 +390,7 @@ public struct CompressionView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(DesignTokens.destructive)
+                .noWrap()
             } else {
                 if !viewModel.isFolderScope && (viewModel.compressionFilter == .livePhotos || viewModel.selectedLivePhotoCount > 0) {
                     Button(
@@ -404,6 +402,7 @@ public struct CompressionView: View {
                         showConvertLiveConfirm = true
                     }
                     .buttonStyle(.bordered)
+                    .noWrap()
                     .disabled(viewModel.selectedLivePhotoCount == 0 || viewModel.isPerformingAction)
                     .help(
                         viewModel.t(
@@ -418,6 +417,7 @@ public struct CompressionView: View {
                 } label: {
                     Text(viewModel.t("Nén & Thay thế an toàn", "Compress & Safe Replace"))
                         .font(.callout.weight(.semibold))
+                        .noWrap()
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)
                         .background(DesignTokens.accentGradient, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius))
@@ -428,6 +428,7 @@ public struct CompressionView: View {
                 .disabled(viewModel.isFolderScope || viewModel.selectedCompressionIDs.isEmpty || viewModel.isPerformingAction)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, DesignTokens.barVerticalPadding)
         .background(DesignTokens.panelBackground)

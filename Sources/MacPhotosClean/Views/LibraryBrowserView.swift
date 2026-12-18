@@ -100,7 +100,7 @@ public struct LibraryBrowserView: View {
     // MARK: - Top Controls Bar
 
     private func topControlsBar(displayedCount: Int) -> some View {
-        HStack(spacing: 12) {
+        FlowLayout(spacing: 10, lineSpacing: 8) {
             Picker("Chế độ xem", selection: $viewModel.librarySubMode) {
                 ForEach(LibrarySubMode.allCases) { mode in
                     Text(mode.rawValue).tag(mode)
@@ -110,14 +110,11 @@ public struct LibraryBrowserView: View {
             .labelsHidden()
             .frame(width: 240)
 
-            Rectangle()
-                .fill(DesignTokens.hairline)
-                .frame(width: 1, height: 18)
-
             HStack(spacing: 6) {
                 Text(viewModel.t("Sắp xếp:", "Sort:"))
                     .font(.callout)
                     .foregroundStyle(DesignTokens.secondaryText)
+                    .noWrap()
                 Picker("Sắp xếp", selection: $viewModel.librarySort) {
                     ForEach(LibrarySort.allCases) { sort in
                         Text(sort.rawValue).tag(sort)
@@ -127,25 +124,23 @@ public struct LibraryBrowserView: View {
                 .frame(width: 118)
             }
 
-            Rectangle()
-                .fill(DesignTokens.hairline)
-                .frame(width: 1, height: 18)
-
             Toggle(viewModel.t("Chỉ Video", "Videos Only"), isOn: $viewModel.libraryVideosOnly)
                 .toggleStyle(.checkbox)
                 .font(.callout)
+                .noWrap()
 
             Toggle(viewModel.t("Chưa thả tim", "Unfavorited"), isOn: $viewModel.libraryUnfavoritedOnly)
                 .toggleStyle(.checkbox)
                 .font(.callout)
-
-            Spacer()
+                .noWrap()
 
             Text(viewModel.t("\(displayedCount) mục", "\(displayedCount) items"))
                 .font(.callout.weight(.semibold))
                 .foregroundStyle(DesignTokens.secondaryText)
                 .tabularDigits()
+                .noWrap()
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, DesignTokens.barVerticalPadding)
         .background(DesignTokens.panelBackground)
@@ -385,57 +380,59 @@ public struct LibraryBrowserView: View {
     // MARK: - Bottom Selection Bar
 
     private func selectionActionBar(displayedPhotos: [PhotoItem]) -> some View {
-        HStack(spacing: 10) {
+        FlowLayout(spacing: 8, lineSpacing: 8) {
             HStack(spacing: 6) {
-                Text("Đã chọn \(viewModel.selectedLibraryIDs.count) ảnh")
+                Text(viewModel.t("Đã chọn \(viewModel.selectedLibraryIDs.count) ảnh", "\(viewModel.selectedLibraryIDs.count) selected"))
                     .font(.callout.weight(.semibold))
                     .foregroundStyle(DesignTokens.primaryText)
                     .tabularDigits()
+                    .noWrap()
                 Text("·")
                     .foregroundStyle(DesignTokens.secondaryText)
                 Text("~\(Formatters.fileSize(viewModel.selectedLibraryBytes))")
                     .font(.callout)
                     .foregroundStyle(DesignTokens.secondaryText)
                     .tabularDigits()
+                    .noWrap()
             }
 
-            Rectangle()
-                .fill(DesignTokens.hairline)
-                .frame(width: 1, height: 18)
-
-            Button("Chọn tất cả (\(displayedPhotos.count))") {
+            Button(viewModel.t("Chọn tất cả (\(displayedPhotos.count))", "Select All (\(displayedPhotos.count))")) {
                 viewModel.selectAllFilteredLibrary()
             }
             .buttonStyle(.bordered)
+            .noWrap()
             .disabled(displayedPhotos.isEmpty || viewModel.isPerformingAction)
 
-            Button("Bỏ chọn") {
+            Button(viewModel.t("Bỏ chọn", "Deselect")) {
                 viewModel.clearLibrarySelection()
             }
             .buttonStyle(.bordered)
+            .noWrap()
             .disabled(viewModel.isPerformingAction)
 
-            Spacer()
-
-            Button("Thêm vào Chọn ảnh & Video") {
+            Button(viewModel.t("Thêm vào Chọn ảnh & Video", "Add to Story & Video")) {
                 Task { await viewModel.addSelectedLibraryToCurated() }
             }
             .buttonStyle(.bordered)
+            .noWrap()
             .disabled(viewModel.isPerformingAction)
 
-            Button("Đưa sang Nén") {
+            Button(viewModel.t("Đưa sang Nén", "Send to Compress")) {
                 viewModel.sendToCompression(assetIDs: Array(viewModel.selectedLibraryIDs))
             }
             .buttonStyle(.bordered)
+            .noWrap()
             .disabled(viewModel.isPerformingAction)
 
-            Button("Chuyển vào Đã xóa gần đây") {
+            Button(viewModel.t("Chuyển vào Đã xóa gần đây", "Move to Recently Deleted")) {
                 showDeleteConfirm = true
             }
             .buttonStyle(.borderedProminent)
             .tint(DesignTokens.destructive)
+            .noWrap()
             .disabled(viewModel.isPerformingAction)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, DesignTokens.barVerticalPadding)
         .background(DesignTokens.panelBackground)
