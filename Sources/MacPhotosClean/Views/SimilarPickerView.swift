@@ -19,9 +19,13 @@ public struct SimilarPickerView: View {
             if !viewModel.hasScannedOnce && !viewModel.isScanning {
                 emptyBeforeScan
             } else if viewModel.similarGroups.isEmpty {
+                similarityDetectionBar
+                Divider()
                 allDoneState
             } else {
                 modeAndFilterBar
+                Divider()
+                similarityDetectionBar
                 Divider()
 
                 switch viewModel.similarViewMode {
@@ -61,6 +65,12 @@ public struct SimilarPickerView: View {
             Text(
                 "Giữ an toàn \(summary.keptCount) ảnh đang chọn giữ và chuyển \(summary.deleteCount) ảnh trùng đã đánh dấu (ước tính giải phóng ~\(Formatters.fileSize(summary.freedBytes))) vào \"Đã xóa gần đây\" trong Apple Photos? Bạn vẫn có thể khôi phục trong 30 ngày."
             )
+        }
+        .onChange(of: viewModel.similarityPreset) { _, _ in
+            viewModel.handleScanOptionChanged()
+        }
+        .onChange(of: viewModel.includeCrossDayDuplicates) { _, _ in
+            viewModel.handleScanOptionChanged()
         }
         .onAppear {
             installKeyMonitor()
@@ -190,6 +200,64 @@ public struct SimilarPickerView: View {
         .padding(.horizontal, DesignTokens.barHorizontalPadding)
         .padding(.vertical, DesignTokens.barVerticalPadding)
         .background(DesignTokens.panelBackground)
+    }
+
+    // MARK: - Similarity Sensitivity & Cross-Day Detection Sub-Bar (Contextual to Similar Tab)
+
+    private var similarityDetectionBar: some View {
+        HStack(spacing: 14) {
+            HStack(spacing: 6) {
+                Text(L10n.similarityLabel(viewModel.appLanguage))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DesignTokens.secondaryText)
+                    .fixedSize()
+
+                Picker(L10n.similarityLabel(viewModel.appLanguage), selection: $viewModel.similarityPreset) {
+                    ForEach(SimilarityPreset.allCases) { preset in
+                        Text(preset.shortLabel(lang: viewModel.appLanguage)).tag(preset)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .frame(width: 190)
+                .disabled(viewModel.isScanning || viewModel.isPerformingAction)
+                .help(
+                    viewModel.t(
+                        "Chặt (0.22): trùng y hệt · Vừa (0.34): chụp liên tiếp · Rộng (0.46): cùng góc chụp",
+                        "Tight (0.22): exact duplicates · Medium (0.34): burst shots · Wide (0.46): similar angles"
+                    )
+                )
+            }
+
+            Toggle(L10n.crossDayDuplicates(viewModel.appLanguage), isOn: $viewModel.includeCrossDayDuplicates)
+                .toggleStyle(.checkbox)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(DesignTokens.primaryText)
+                .fixedSize()
+                .disabled(viewModel.isScanning || viewModel.isPerformingAction)
+                .help(
+                    viewModel.t(
+                        "Tìm cả ảnh trùng lặp lưu lại từ Zalo, Messenger hoặc tải về ở những ngày khác nhau.",
+                        "Also group duplicate images saved or downloaded across different days."
+                    )
+                )
+
+            Spacer()
+
+            Text(
+                viewModel.t(
+                    "Đổi độ giống sẽ gom nhóm lại tức thì từ cache",
+                    "Changing sensitivity re-groups instantly from cache"
+                )
+            )
+            .font(.caption2)
+            .foregroundStyle(DesignTokens.tertiaryText)
+            .lineLimit(1)
+        }
+        .padding(.horizontal, DesignTokens.barHorizontalPadding)
+        .padding(.vertical, 7)
+        .background(DesignTokens.cardSurface)
     }
 
     // MARK: - Multi-Group Mode ("Toàn bộ nhóm" — Virtualized Fixed-Height Horizontal Strips)

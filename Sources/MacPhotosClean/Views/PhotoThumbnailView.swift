@@ -30,18 +30,24 @@ public struct PhotoThumbnailView: View {
     public var body: some View {
         let displayImage = image ?? viewModel.cachedThumbnail(for: assetID, targetSize: targetSize)
 
-        ZStack {
-            QuietSkeletonTile()
+        GeometryReader { geo in
+            ZStack {
+                QuietSkeletonTile()
 
-            if let displayImage {
-                Image(nsImage: displayImage)
-                    .resizable()
-                    .aspectRatio(contentMode: contentMode)
-            } else if didFinishLoading {
-                Text("Không tải được")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                if let displayImage {
+                    Image(nsImage: displayImage)
+                        .resizable()
+                        .aspectRatio(contentMode: contentMode)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                } else if didFinishLoading {
+                    Text(viewModel.t("Không tải được", "Failed to load"))
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
             }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
         }
         .clipped()
         .task(id: taskKey) {

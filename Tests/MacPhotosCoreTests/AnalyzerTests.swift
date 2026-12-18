@@ -2229,6 +2229,164 @@ final class AnalyzerTests: XCTestCase {
         XCTAssertEqual(emptyMatches.map(\.id), allPhotos.map(\.id))
     }
 
+    func testSearchPhotos_v81FaceCountIntentsAndStrictMultiTokenAND() {
+        func breakdown(faces: Int) -> PhotoScoreBreakdown {
+            PhotoScoreBreakdown(
+                aestheticNorm: 0.7,
+                sharpnessNorm: 0.7,
+                hasClosedEyes: false,
+                faceCount: faces,
+                resolutionNorm: 0.9
+            )
+        }
+
+        // Exact adversarial fixtures from v8.1 screenshot bug:
+        let noodlesZeroFace = PhotoItem(
+            id: "noodles-0",
+            hasFaces: false,
+            scoreBreakdown: breakdown(faces: 0),
+            categories: [.food],
+            rawLabels: ["food", "noodle", "bowl"]
+        )
+        let chatGPTScreenshotWithDigit2 = PhotoItem(
+            id: "chatgpt-screen-0",
+            isScreenshot: true,
+            hasFaces: false,
+            scoreBreakdown: breakdown(faces: 0),
+            categories: [.documentsText],
+            ocrText: "ChatGPT 4.2 · 12:02 · 2 bước dọn ảnh",
+            rawLabels: ["screenshot", "text", "screen"]
+        )
+        let beachSceneryZeroFace = PhotoItem(
+            id: "beach-scenery-0",
+            hasFaces: false,
+            scoreBreakdown: breakdown(faces: 0),
+            categories: [.travelNature],
+            rawLabels: ["beach", "ocean", "sky"]
+        )
+        let soloSelfieAutoPerson2 = PhotoItem(
+            id: "solo-auto-person2-1",
+            hasFaces: true,
+            scoreBreakdown: breakdown(faces: 1),
+            categories: [.people],
+            rawLabels: ["portrait", "person", "beach"]
+        )
+        let coupleIndoorCafe = PhotoItem(
+            id: "couple-cafe-2",
+            hasFaces: true,
+            scoreBreakdown: breakdown(faces: 2),
+            categories: [.people, .food],
+            rawLabels: ["people", "coffee", "cafe"]
+        )
+        let coupleBeach = PhotoItem(
+            id: "couple-beach-2",
+            hasFaces: true,
+            scoreBreakdown: breakdown(faces: 2),
+            categories: [.people, .travelNature],
+            rawLabels: ["people", "beach", "ocean"]
+        )
+        let groupThreePeople = PhotoItem(
+            id: "group-3",
+            hasFaces: true,
+            scoreBreakdown: breakdown(faces: 3),
+            categories: [.people, .travelNature],
+            rawLabels: ["people", "beach"]
+        )
+
+        // Auto-generated cluster named "Người #2" containing a 1-face solo photo!
+        // Querying "2 người" MUST NEVER match "Người #2"!
+        let autoPerson2Cluster = PersonCluster(
+            id: "person-auto-2",
+            displayName: "Người #2",
+            representativeAssetID: "solo-auto-person2-1",
+            representativeFaceBox: CGRect(x: 0.2, y: 0.2, width: 0.2, height: 0.2),
+            assetIDs: ["solo-auto-person2-1"]
+        )
+
+        let allPhotos = [
+            noodlesZeroFace,
+            chatGPTScreenshotWithDigit2,
+            beachSceneryZeroFace,
+            soloSelfieAutoPerson2,
+            coupleIndoorCafe,
+            coupleBeach,
+            groupThreePeople
+        ]
+
+        // 1. "2 người" / "2 people" / "cặp đôi" -> STRICTLY faceCount == 2 ONLY
+        for query in ["2 người", "2 people", "cặp đôi"] {
+            let matches = VisionAnalyzerService.searchPhotos(
+                query: query,
+                in: allPhotos,
+                personClusters: [autoPerson2Cluster]
+            )
+            XCTAssertEqual(
+                Set(matches.map(\.id)),
+                Set(["couple-cafe-2", "couple-beach-2"]),
+                "Query '\(query)' must return ONLY 2-face photos (no noodles, no OCR '2' screenshots, no 1-face 'Người #2', no 3-face group)"
+            )
+        }
+
+        // 2. "1 người" / "solo" -> STRICTLY faceCount == 1 ONLY
+        for query in ["1 người", "solo"] {
+            let matches = VisionAnalyzerService.searchPhotos(
+                query: query,
+                in: allPhotos,
+                personClusters: [autoPerson2Cluster]
+            )
+            XCTAssertEqual(matches.map(\.id), ["solo-auto-person2-1"], "Query '\(query)' must return ONLY 1-face photos")
+        }
+
+        // 3. "không có người" -> STRICTLY faceCount == 0 ONLY
+        let noPeople = VisionAnalyzerService.searchPhotos(
+            query: "không có người",
+            in: allPhotos,
+            personClusters: [autoPerson2Cluster]
+        )
+        XCTAssertEqual(
+            Set(noPeople.map(\.id)),
+            Set(["noodles-0", "chatgpt-screen-0", "beach-scenery-0"])
+        )
+
+        // 4. Multi-token strict AND: "2 người biển" -> ONLY faceCount == 2 AND beach!
+        let coupleAtBeach = VisionAnalyzerService.searchPhotos(
+            query: "2 người biển",
+            in: allPhotos,
+            personClusters: [autoPerson2Cluster]
+        )
+        XCTAssertEqual(
+            coupleAtBeach.map(\.id),
+            ["couple-beach-2"],
+            "Multi-token '2 người biển' must apply strict AND: faceCount == 2 AND beach match"
+        )
+
+        // 5. Group intents: "chụp chung" (>= 2) and "3 người" (>= 3)
+        let groupAny = VisionAnalyzerService.searchPhotos(
+            query: "chụp chung",
+            in: allPhotos,
+            personClusters: [autoPerson2Cluster]
+        )
+        XCTAssertEqual(
+            Set(groupAny.map(\.id)),
+            Set(["couple-cafe-2", "couple-beach-2", "group-3"])
+        )
+
+        let threeOrMore = VisionAnalyzerService.searchPhotos(
+            query: "3 người",
+            in: allPhotos,
+            personClusters: [autoPerson2Cluster]
+        )
+        XCTAssertEqual(threeOrMore.map(\.id), ["group-3"])
+
+        // 6. Strict multi-token keyword AND ("biển cafe" -> must NOT return beach-only or cafe-only photos)
+        let impossibleAND = VisionAnalyzerService.searchPhotos(
+            query: "biển cafe",
+            in: allPhotos,
+            personClusters: [autoPerson2Cluster]
+        )
+        XCTAssertTrue(impossibleAND.isEmpty, "Strict AND must return empty when no single photo matches both 'biển' and 'cafe'")
+    }
+
     func testFolderScannerService_scansOnlySupportedMediaAndLoadsThumbnail() async throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("macphotosclean-folder-scan-\(UUID().uuidString)", isDirectory: true)

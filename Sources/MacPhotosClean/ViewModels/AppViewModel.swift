@@ -295,6 +295,7 @@ public final class AppViewModel {
         static let appLanguage = "macphotosclean.appLanguage"
         static let autoMarkRule = "macphotosclean.autoMarkRule"
         static let mergeMetadataOnDelete = "macphotosclean.mergeMetadataOnDelete"
+        static let hasSeenUserGuide = "macphotosclean.hasSeenUserGuide"
     }
 
     public static let reviewAlbumTitle = "MacPhotosClean - Review"
@@ -348,6 +349,7 @@ public final class AppViewModel {
     @ObservationIgnored private var visualSearchGeneration: UInt64 = 0
     @ObservationIgnored private var compressionPreviewGeneration: UInt64 = 0
     @ObservationIgnored private var didBootstrapThisSession = false
+    @ObservationIgnored private var didAutoShowGuideThisSession = false
     @ObservationIgnored private var isAdjustingScopeInternally = false
     @ObservationIgnored private var isLoadingPreferences = false
     @ObservationIgnored private var similarLastClickedByGroup: [UUID: String] = [:]
@@ -371,8 +373,10 @@ public final class AppViewModel {
     public var includeCrossDayDuplicates: Bool = false
     public var selectedTab: AppTab = .library
 
-    // MARK: - Storage Insights
+    // MARK: - Storage Insights & User Guide
     public var storageBreakdown: StorageBreakdown?
+    public var showUserGuide: Bool = false
+    public var hasSeenUserGuide: Bool = false
 
     // MARK: - Persistent Cache State
     public var cacheStats: CacheStats = CacheStats(entryCount: 0, databaseSizeBytes: 0)
@@ -611,7 +615,38 @@ public final class AppViewModel {
     public func openExternalFolder(_ url: URL) {
         externalFolderURL = url
         selectedScope = .folder(url)
+        presentUserGuideOnFirstLaunchIfNeeded()
         startScan()
+    }
+
+    public func openUserGuide() {
+        showUserGuide = true
+    }
+
+    public func dismissUserGuide(dontShowAgain: Bool) {
+        showUserGuide = false
+        if dontShowAgain {
+            hasSeenUserGuide = true
+            defaults.set(true, forKey: PrefKey.hasSeenUserGuide)
+        }
+    }
+
+    public func jumpToTabFromGuide(_ tab: AppTab) {
+        selectedTab = tab
+        showUserGuide = false
+        if tab == .compression {
+            Task { await loadCompressionCandidatesIfNeeded() }
+        } else if tab == .people {
+            Task { await loadFaceCandidatesIfNeeded(forceReload: false) }
+        }
+    }
+
+    private func presentUserGuideOnFirstLaunchIfNeeded() {
+        guard !didAutoShowGuideThisSession else { return }
+        didAutoShowGuideThisSession = true
+        if !hasSeenUserGuide {
+            showUserGuide = true
+        }
     }
 
     public func jumpToStorageCategory(_ categoryID: String) {
@@ -658,6 +693,7 @@ public final class AppViewModel {
         if defaults.object(forKey: PrefKey.mergeMetadataOnDelete) != nil {
             mergeMetadataOnDelete = defaults.bool(forKey: PrefKey.mergeMetadataOnDelete)
         }
+        hasSeenUserGuide = defaults.bool(forKey: PrefKey.hasSeenUserGuide)
         if let rawPreset = defaults.string(forKey: PrefKey.similarityPreset),
            let preset = SimilarityPreset(rawValue: rawPreset) {
             similarityPreset = preset
@@ -1203,6 +1239,7 @@ public final class AppViewModel {
     public func onAppear() async {
         authStatus = photoLibrary.authorizationStatus()
         if isAuthorized {
+            presentUserGuideOnFirstLaunchIfNeeded()
             startObservingLibraryChangesIfNeeded()
             await loadInitialLibraryData()
         }
@@ -1212,6 +1249,7 @@ public final class AppViewModel {
         let status = await photoLibrary.requestAuthorization()
         authStatus = status
         if isAuthorized {
+            presentUserGuideOnFirstLaunchIfNeeded()
             startObservingLibraryChangesIfNeeded()
             await loadInitialLibraryData()
         }
@@ -1220,6 +1258,7 @@ public final class AppViewModel {
     public func refreshPermissionStatus() async {
         authStatus = photoLibrary.authorizationStatus()
         if isAuthorized {
+            presentUserGuideOnFirstLaunchIfNeeded()
             startObservingLibraryChangesIfNeeded()
             await loadInitialLibraryData()
         }

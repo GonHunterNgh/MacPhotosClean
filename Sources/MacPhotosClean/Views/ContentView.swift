@@ -29,6 +29,9 @@ public struct ContentView: View {
         .sheet(item: $viewModel.previewComparisonGroup) { group in
             SimilarComparisonSheet(group: group, viewModel: viewModel)
         }
+        .sheet(isPresented: $viewModel.showUserGuide) {
+            UserGuideView(viewModel: viewModel)
+        }
         .alert(
             viewModel.t("Đã xảy ra lỗi", "An Error Occurred"),
             isPresented: Binding(
@@ -221,12 +224,6 @@ public struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(DesignTokens.canvasBackground)
-        .onChange(of: viewModel.similarityPreset) { _, _ in
-            viewModel.handleScanOptionChanged()
-        }
-        .onChange(of: viewModel.includeCrossDayDuplicates) { _, _ in
-            viewModel.handleScanOptionChanged()
-        }
         .onChange(of: viewModel.selectedScope) { _, _ in
             viewModel.persistScanPreferences()
         }
@@ -250,18 +247,17 @@ public struct ContentView: View {
                         .frame(width: 28, height: 28)
                 }
 
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 6) {
-                        Text("MacPhotosClean")
-                            .font(.system(size: 13.5, weight: .bold))
-                            .foregroundStyle(DesignTokens.primaryText)
-                            .lineLimit(1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("MacPhotosClean")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(DesignTokens.primaryText)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
 
-                        StudioBadge("Studio", tint: DesignTokens.accent)
-                    }
                     Text("Apple Photos Offline AI")
                         .font(.system(size: 10.5))
                         .foregroundStyle(DesignTokens.tertiaryText)
+                        .lineLimit(1)
                 }
 
                 Spacer(minLength: 0)
@@ -359,6 +355,27 @@ public struct ContentView: View {
 
                 Divider()
                     .padding(.vertical, 1)
+
+                Button {
+                    viewModel.openUserGuide()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "book.pages")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(DesignTokens.accent)
+                        Text(viewModel.t("Hướng dẫn sử dụng", "User Guide"))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(DesignTokens.primaryText)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(DesignTokens.tertiaryText)
+                    }
+                    .padding(.vertical, 3)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
 
                 // Sleek Compact Bilingual VI | EN Toggle
                 HStack(spacing: 8) {
@@ -510,10 +527,12 @@ public struct ContentView: View {
             .buttonStyle(.plain)
             .help(showSidebar ? viewModel.t("Ẩn thanh bên", "Hide Sidebar") : viewModel.t("Hiện thanh bên", "Show Sidebar"))
 
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Text(L10n.scopeLabel(viewModel.appLanguage))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(DesignTokens.secondaryText)
+                    .fixedSize()
+
                 Picker(L10n.scopeLabel(viewModel.appLanguage), selection: $viewModel.selectedScope) {
                     Text(ScopeOption.last30Days.label(lang: viewModel.appLanguage)).tag(ScopeOption.last30Days)
                     Text(ScopeOption.last90Days.label(lang: viewModel.appLanguage)).tag(ScopeOption.last90Days)
@@ -535,49 +554,29 @@ public struct ContentView: View {
                     }
                 }
                 .labelsHidden()
-                .frame(width: 170)
+                .frame(width: 190)
                 .disabled(viewModel.isScanning)
 
                 Button {
                     pickExternalFolder()
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 5) {
                         Image(systemName: "folder")
                             .font(.system(size: 11, weight: .medium))
                         Text(L10n.openFolderButton(viewModel.appLanguage))
                             .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                            .fixedSize()
                     }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .fixedSize()
                 .disabled(viewModel.isScanning)
                 .help(viewModel.t("Quét ảnh từ thư mục ngoài hoặc thẻ nhớ / ổ cứng ngoài (không cần nhập vào Apple Photos)", "Scan photos from a local folder, SD card, or external drive"))
             }
 
-            HStack(spacing: 6) {
-                Text(L10n.similarityLabel(viewModel.appLanguage))
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(DesignTokens.secondaryText)
-                Picker(L10n.similarityLabel(viewModel.appLanguage), selection: $viewModel.similarityPreset) {
-                    ForEach(SimilarityPreset.allCases) { preset in
-                        Text(preset.shortLabel(lang: viewModel.appLanguage)).tag(preset)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 170)
-                .disabled(viewModel.isScanning)
-                .help(viewModel.t("Chặt (0.22): trùng y hệt · Vừa (0.34): chụp liên tiếp · Rộng (0.46): cùng góc chụp", "Tight (0.22): exact duplicates · Medium (0.34): burst shots · Wide (0.46): similar angles"))
-            }
-
-            Toggle(L10n.crossDayDuplicates(viewModel.appLanguage), isOn: $viewModel.includeCrossDayDuplicates)
-                .toggleStyle(.checkbox)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(DesignTokens.primaryText)
-                .disabled(viewModel.isScanning)
-                .help(viewModel.t("Tìm cả ảnh trùng lặp lưu lại từ Zalo, Messenger hoặc tải về ở những ngày khác nhau.", "Also group duplicate images saved or downloaded across different days."))
-
-            Spacer()
+            Spacer(minLength: 12)
 
             if viewModel.isScanning {
                 Button(L10n.stopScan(viewModel.appLanguage)) {
@@ -586,18 +585,22 @@ public struct ContentView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(DesignTokens.destructive)
                 .controlSize(.regular)
+                .fixedSize()
             } else {
                 Button {
                     viewModel.startScan()
                 } label: {
                     Text(L10n.scanNow(viewModel.appLanguage))
                         .font(.callout.weight(.semibold))
+                        .lineLimit(1)
+                        .fixedSize()
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)
                         .background(DesignTokens.accentGradient, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius))
                         .foregroundStyle(.white)
                 }
                 .buttonStyle(.plain)
+                .fixedSize()
                 .disabled(viewModel.isPerformingAction || viewModel.isCompressing)
                 .opacity((viewModel.isPerformingAction || viewModel.isCompressing) ? 0.5 : 1.0)
             }
