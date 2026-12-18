@@ -373,9 +373,11 @@ public final class AppViewModel {
     public var includeCrossDayDuplicates: Bool = false
     public var selectedTab: AppTab = .library
 
-    // MARK: - Storage Insights & User Guide
+    // MARK: - Storage Insights & Interactive Live Walkthrough
+    public static let walkthroughTotalSteps: Int = 9
     public var storageBreakdown: StorageBreakdown?
-    public var showUserGuide: Bool = false
+    public var isWalkthroughActive: Bool = false
+    public var walkthroughStepIndex: Int = 0
     public var hasSeenUserGuide: Bool = false
 
     // MARK: - Persistent Cache State
@@ -619,25 +621,84 @@ public final class AppViewModel {
         startScan()
     }
 
-    public func openUserGuide() {
-        showUserGuide = true
-    }
-
-    public func dismissUserGuide(dontShowAgain: Bool) {
-        showUserGuide = false
-        if dontShowAgain {
-            hasSeenUserGuide = true
-            defaults.set(true, forKey: PrefKey.hasSeenUserGuide)
+    public static func walkthroughTarget(for stepIndex: Int) -> CoachmarkTarget {
+        switch stepIndex {
+        case 0: return .topScanBar
+        case 1: return .librarySearch
+        case 2: return .peopleFaceGrid
+        case 3: return .visualSearchDropzone
+        case 4: return .storageBreakdown
+        case 5: return .junkNonPeopleBar
+        case 6: return .similarControlsBar
+        case 7: return .compressionControls
+        default: return .storyAutoPickPanel
         }
     }
 
-    public func jumpToTabFromGuide(_ tab: AppTab) {
-        selectedTab = tab
-        showUserGuide = false
-        if tab == .compression {
-            Task { await loadCompressionCandidatesIfNeeded() }
-        } else if tab == .people {
+    public static func walkthroughTab(for stepIndex: Int) -> AppTab {
+        switch stepIndex {
+        case 0, 1: return .library
+        case 2: return .people
+        case 3: return .visualSearch
+        case 4: return .storage
+        case 5: return .junk
+        case 6: return .similar
+        case 7: return .compression
+        default: return .storyPicker
+        }
+    }
+
+    public var currentWalkthroughTarget: CoachmarkTarget {
+        Self.walkthroughTarget(for: walkthroughStepIndex)
+    }
+
+    public func openUserGuide() {
+        startWalkthrough(fromStep: 0)
+    }
+
+    public func startWalkthrough(fromStep: Int = 0) {
+        let clamped = min(max(0, fromStep), Self.walkthroughTotalSteps - 1)
+        walkthroughStepIndex = clamped
+        isWalkthroughActive = true
+        applyTabForWalkthroughStep(clamped)
+    }
+
+    public func nextWalkthroughStep() {
+        if walkthroughStepIndex + 1 >= Self.walkthroughTotalSteps {
+            skipWalkthrough()
+            return
+        }
+        walkthroughStepIndex += 1
+        applyTabForWalkthroughStep(walkthroughStepIndex)
+    }
+
+    public func previousWalkthroughStep() {
+        guard walkthroughStepIndex > 0 else { return }
+        walkthroughStepIndex -= 1
+        applyTabForWalkthroughStep(walkthroughStepIndex)
+    }
+
+    public func goToWalkthroughStep(_ stepIndex: Int) {
+        let clamped = min(max(0, stepIndex), Self.walkthroughTotalSteps - 1)
+        walkthroughStepIndex = clamped
+        applyTabForWalkthroughStep(clamped)
+    }
+
+    public func skipWalkthrough() {
+        isWalkthroughActive = false
+        hasSeenUserGuide = true
+        defaults.set(true, forKey: PrefKey.hasSeenUserGuide)
+    }
+
+    private func applyTabForWalkthroughStep(_ stepIndex: Int) {
+        let targetTab = Self.walkthroughTab(for: stepIndex)
+        if selectedTab != targetTab {
+            selectedTab = targetTab
+        }
+        if targetTab == .people {
             Task { await loadFaceCandidatesIfNeeded(forceReload: false) }
+        } else if targetTab == .compression {
+            Task { await loadCompressionCandidatesIfNeeded() }
         }
     }
 
@@ -645,7 +706,7 @@ public final class AppViewModel {
         guard !didAutoShowGuideThisSession else { return }
         didAutoShowGuideThisSession = true
         if !hasSeenUserGuide {
-            showUserGuide = true
+            startWalkthrough(fromStep: 0)
         }
     }
 

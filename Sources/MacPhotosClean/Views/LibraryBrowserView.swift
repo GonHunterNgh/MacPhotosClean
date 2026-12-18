@@ -27,6 +27,7 @@ public struct LibraryBrowserView: View {
                 .fill(DesignTokens.hairline)
                 .frame(height: 1)
             ocrSearchBar
+                .coachmarkTarget(.librarySearch)
 
             if viewModel.librarySubMode == .category {
                 Rectangle()

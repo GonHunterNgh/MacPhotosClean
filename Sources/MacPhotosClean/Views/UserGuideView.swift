@@ -2,457 +2,563 @@ import SwiftUI
 @preconcurrency import AppKit
 import MacPhotosCore
 
-public struct UserGuideView: View {
+/// Live Spotlight Interactive Walkthrough ("Cầm tay chỉ việc") overlaid directly over the live macOS workspace.
+public struct InteractiveWalkthroughOverlay: View {
     @Bindable public var viewModel: AppViewModel
+    public let anchors: [CoachmarkTarget: Anchor<CGRect>]
 
-    @State private var activeSection: GuideSection = .explore
-    @State private var dontShowAgain: Bool = true
+    @State private var keyMonitor = LocalKeyMonitor()
 
-    private enum GuideSection: String, CaseIterable, Identifiable {
-        case explore
-        case clean
-        case create
-
-        var id: String { rawValue }
-
-        func title(_ lang: AppLanguage) -> String {
-            switch self {
-            case .explore:
-                return L("1. Khám phá & Tìm kiếm", "1. Explore & Search", lang: lang)
-            case .clean:
-                return L("2. Dọn dẹp & Tiết kiệm", "2. Clean & Save Space", lang: lang)
-            case .create:
-                return L("3. Sáng tạo & Mẹo dùng", "3. Create & Tips", lang: lang)
-            }
-        }
-    }
-
-    private struct FeatureCardItem: Identifiable {
-        let id: String
+    private struct WalkthroughStepContent {
+        let index: Int
+        let target: CoachmarkTarget
+        let tabTitle: String
         let title: String
-        let badge: String
-        let badgeTint: Color
-        let description: String
-        let highlights: [String]
-        let targetTab: AppTab?
+        let steps: [String]
+        let proTip: String
     }
 
-    private static let brandIcon: NSImage? = {
-        if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
-           let img = NSImage(contentsOf: url) {
-            return img
-        }
-        return NSApp.applicationIconImage
-    }()
-
-    public init(viewModel: AppViewModel) {
+    public init(viewModel: AppViewModel, anchors: [CoachmarkTarget: Anchor<CGRect>]) {
         self.viewModel = viewModel
+        self.anchors = anchors
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            headerBand
-            Rectangle()
-                .fill(DesignTokens.hairline)
-                .frame(height: 1)
+        let stepIndex = min(max(0, viewModel.walkthroughStepIndex), AppViewModel.walkthroughTotalSteps - 1)
+        let content = stepContent(for: stepIndex)
+        let isLastStep = stepIndex == AppViewModel.walkthroughTotalSteps - 1
 
-            sectionTabBar
-            Rectangle()
-                .fill(DesignTokens.hairline)
-                .frame(height: 1)
+        GeometryReader { geo in
+            let rawRect = anchors[content.target].map { geo[$0] }
+            let cutoutRect: CGRect? = rawRect.flatMap { rect in
+                guard rect.width > 4, rect.height > 4 else { return nil }
+                let expanded = rect.insetBy(dx: -8, dy: -8)
+                let clampedX = max(4, expanded.minX)
+                let clampedY = max(4, expanded.minY)
+                let clampedMaxX = min(geo.size.width - 4, expanded.maxX)
+                let clampedMaxY = min(geo.size.height - 4, expanded.maxY)
+                let w = max(0, clampedMaxX - clampedX)
+                let h = max(0, clampedMaxY - clampedY)
+                guard w > 8, h > 8 else { return nil }
+                return CGRect(x: clampedX, y: clampedY, width: w, height: h)
+            }
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(cards(for: activeSection)) { item in
-                        featureCard(item)
+            let cardWidth: CGFloat = min(410, max(320, geo.size.width - 40))
+            let estimatedCardHeight: CGFloat = 290
+            let cardCenter = computeCardCenter(
+                in: geo.size,
+                cutout: cutoutRect,
+                cardWidth: cardWidth,
+                estimatedCardHeight: estimatedCardHeight
+            )
+
+            ZStack {
+                // 1. Even-odd Spotlight Cutout Scrim
+                spotlightScrim(in: geo.size, cutout: cutoutRect)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        // Keep focus cleanly inside walkthrough without accidental clicks underneath
                     }
+
+                // 2. Crisp Accent Gradient Highlight Frame around live UI target
+                if let cutout = cutoutRect {
+                    RoundedRectangle(cornerRadius: 10)
+                        .strokeBorder(DesignTokens.accentGradient, lineWidth: 2.5)
+                        .frame(width: cutout.width, height: cutout.height)
+                        .position(x: cutout.midX, y: cutout.midY)
+                        .allowsHitTesting(false)
                 }
-                .padding(18)
+
+                // 3. Smart Floating Coachmark Card (clamped inside window bounds)
+                coachmarkCard(content: content, stepIndex: stepIndex, isLastStep: isLastStep)
+                    .frame(width: cardWidth)
+                    .position(x: cardCenter.x, y: cardCenter.y)
             }
-            .background(DesignTokens.canvasBackground)
-
-            Rectangle()
-                .fill(DesignTokens.hairline)
-                .frame(height: 1)
-
-            footerBand
+            .animation(.easeInOut(duration: 0.22), value: stepIndex)
         }
-        .frame(minWidth: 780, idealWidth: 860, minHeight: 580, idealHeight: 640)
-        .background(DesignTokens.canvasBackground)
+        .onAppear {
+            keyMonitor.start { event in
+                handleKeyEvent(event)
+            }
+        }
+        .onDisappear {
+            keyMonitor.stop()
+        }
     }
 
-    // MARK: - Header
+    // MARK: - Even-Odd Spotlight Cutout
 
-    private var headerBand: some View {
-        HStack(spacing: 14) {
-            if let icon = Self.brandIcon {
-                Image(nsImage: icon)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: 44, height: 44)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+    private func spotlightScrim(in size: CGSize, cutout: CGRect?) -> some View {
+        Path { path in
+            path.addRect(CGRect(origin: .zero, size: size))
+            if let cutout {
+                path.addRoundedRect(in: cutout, cornerSize: CGSize(width: 10, height: 10))
             }
+        }
+        .fill(Color.black.opacity(0.48), style: FillStyle(eoFill: true))
+    }
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    Text(viewModel.t("Chào mừng đến với MacPhotosClean", "Welcome to MacPhotosClean"))
-                        .font(.title2.weight(.bold))
-                        .foregroundStyle(DesignTokens.primaryText)
-                    StudioBadge("Offline AI", tint: DesignTokens.accent)
-                }
+    // MARK: - Smart Card Placement
 
-                Text(
+    private func computeCardCenter(
+        in container: CGSize,
+        cutout: CGRect?,
+        cardWidth: CGFloat,
+        estimatedCardHeight: CGFloat
+    ) -> CGPoint {
+        let padding: CGFloat = 20
+        let gap: CGFloat = 16
+        let halfW = cardWidth / 2
+        let halfH = estimatedCardHeight / 2
+
+        let minCenterX = min(container.width / 2, padding + halfW)
+        let maxCenterX = max(container.width / 2, container.width - padding - halfW)
+        let minCenterY = min(container.height / 2, padding + halfH)
+        let maxCenterY = max(container.height / 2, container.height - padding - halfH)
+
+        guard let cutout else {
+            return CGPoint(x: container.width / 2, y: container.height / 2)
+        }
+
+        let candidateCenter: CGPoint
+
+        // If spotlight is a tall left rail (e.g., People face column), place card cleanly to its right
+        let isTallLeftColumn = cutout.height > container.height * 0.48
+            && cutout.maxX < container.width * 0.62
+            && (container.width - cutout.maxX - gap - padding) >= cardWidth * 0.85
+
+        if isTallLeftColumn {
+            candidateCenter = CGPoint(
+                x: cutout.maxX + gap + halfW,
+                y: max(minCenterY, min(maxCenterY, cutout.minY + halfH + 24))
+            )
+        } else if (container.height - cutout.maxY - gap - padding) >= estimatedCardHeight {
+            // Preferred: right below spotlight
+            candidateCenter = CGPoint(
+                x: cutout.midX,
+                y: cutout.maxY + gap + halfH
+            )
+        } else if (cutout.minY - gap - padding) >= estimatedCardHeight {
+            // Above spotlight if near bottom
+            candidateCenter = CGPoint(
+                x: cutout.midX,
+                y: cutout.minY - gap - halfH
+            )
+        } else if (container.width - cutout.maxX - gap - padding) >= cardWidth {
+            // Right of spotlight
+            candidateCenter = CGPoint(
+                x: cutout.maxX + gap + halfW,
+                y: cutout.midY
+            )
+        } else if (cutout.minX - gap - padding) >= cardWidth {
+            // Left of spotlight
+            candidateCenter = CGPoint(
+                x: cutout.minX - gap - halfW,
+                y: cutout.midY
+            )
+        } else {
+            // Safe center fallback
+            candidateCenter = CGPoint(x: container.width / 2, y: container.height / 2)
+        }
+
+        return CGPoint(
+            x: min(max(candidateCenter.x, minCenterX), maxCenterX),
+            y: min(max(candidateCenter.y, minCenterY), maxCenterY)
+        )
+    }
+
+    // MARK: - Floating Coachmark Card
+
+    private func coachmarkCard(
+        content: WalkthroughStepContent,
+        stepIndex: Int,
+        isLastStep: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            // Header: Step pill + clickable progress dots + prominent Skip button
+            HStack(spacing: 8) {
+                StudioBadge(
                     viewModel.t(
-                        "Quét 100% offline trên Apple Silicon · Xóa an toàn vào Đã xóa gần đây 30 ngày",
-                        "100% offline on Apple Silicon · Safe deletions move to Recently Deleted (30 days)"
-                    )
+                        "Bước \(stepIndex + 1) / \(AppViewModel.walkthroughTotalSteps)",
+                        "Step \(stepIndex + 1) / \(AppViewModel.walkthroughTotalSteps)"
+                    ),
+                    tint: DesignTokens.accent,
+                    filled: true
                 )
-                .font(.callout)
-                .foregroundStyle(DesignTokens.secondaryText)
-            }
 
-            Spacer()
-
-            Picker("Language", selection: $viewModel.appLanguage) {
-                Text("VI").tag(AppLanguage.vi)
-                Text("EN").tag(AppLanguage.en)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 84)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 16)
-        .background(DesignTokens.panelBackground)
-    }
-
-    // MARK: - Section Switcher
-
-    private var sectionTabBar: some View {
-        HStack(spacing: 8) {
-            ForEach(GuideSection.allCases) { section in
-                QuietFilterChip(
-                    title: section.title(viewModel.appLanguage),
-                    isSelected: activeSection == section
-                ) {
-                    activeSection = section
-                }
-            }
-            Spacer()
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 10)
-        .background(DesignTokens.panelBackground)
-    }
-
-    // MARK: - Feature Card
-
-    private func featureCard(_ item: FeatureCardItem) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 8) {
-                Text(item.title)
-                    .font(.headline)
-                    .foregroundStyle(DesignTokens.primaryText)
-
-                StudioBadge(item.badge, tint: item.badgeTint)
+                Text(content.tabTitle)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(DesignTokens.secondaryText)
+                    .lineLimit(1)
 
                 Spacer()
 
-                if let tab = item.targetTab {
-                    Button {
-                        viewModel.jumpToTabFromGuide(tab)
-                    } label: {
-                        Text(viewModel.t("Mở ngay →", "Open →"))
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(DesignTokens.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius))
-                            .foregroundStyle(DesignTokens.accent)
-                    }
-                    .buttonStyle(.plain)
+                Button(viewModel.t("Bỏ qua", "Skip")) {
+                    viewModel.skipWalkthrough()
                 }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help(viewModel.t("Đóng hướng dẫn ngay (Esc)", "Skip tour immediately (Esc)"))
             }
 
-            Text(item.description)
-                .font(.callout)
-                .foregroundStyle(DesignTokens.secondaryText)
+            // Clickable step progress dots
+            HStack(spacing: 5) {
+                ForEach(0..<AppViewModel.walkthroughTotalSteps, id: \.self) { idx in
+                    Button {
+                        viewModel.goToWalkthroughStep(idx)
+                    } label: {
+                        Capsule()
+                            .fill(idx == stepIndex ? DesignTokens.accent : (idx < stepIndex ? DesignTokens.accent.opacity(0.45) : DesignTokens.hairline))
+                            .frame(width: idx == stepIndex ? 22 : 8, height: 6)
+                    }
+                    .buttonStyle(.plain)
+                    .help(viewModel.t("Chuyển sang Bước \(idx + 1)", "Jump to Step \(idx + 1)"))
+                }
+                Spacer()
+            }
+
+            // Step title
+            Text(content.title)
+                .font(.headline.weight(.bold))
+                .foregroundStyle(DesignTokens.primaryText)
                 .fixedSize(horizontal: false, vertical: true)
 
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(item.highlights, id: \.self) { point in
-                    HStack(alignment: .top, spacing: 7) {
-                        Circle()
-                            .fill(item.badgeTint)
-                            .frame(width: 5, height: 5)
-                            .padding(.top, 6)
-                        Text(point)
-                            .font(.caption)
+            // Numbered hands-on action steps
+            VStack(alignment: .leading, spacing: 7) {
+                ForEach(Array(content.steps.enumerated()), id: \.offset) { idx, stepText in
+                    HStack(alignment: .top, spacing: 8) {
+                        Text("\(idx + 1)")
+                            .font(.caption2.weight(.bold))
+                            .tabularDigits()
+                            .frame(width: 18, height: 18)
+                            .background(DesignTokens.accent.opacity(0.16), in: Circle())
+                            .foregroundStyle(DesignTokens.accent)
+
+                        Text(stepText)
+                            .font(.callout)
                             .foregroundStyle(DesignTokens.primaryText)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
-            .padding(.top, 2)
+
+            // 1-line Pro Tip pill
+            HStack(alignment: .top, spacing: 6) {
+                Text(viewModel.t("Mẹo:", "Tip:"))
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(DesignTokens.keep)
+                Text(content.proTip)
+                    .font(.caption)
+                    .foregroundStyle(DesignTokens.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DesignTokens.panelBackground, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius))
+            .overlay(
+                RoundedRectangle(cornerRadius: DesignTokens.controlRadius)
+                    .stroke(DesignTokens.hairline, lineWidth: 1)
+            )
+
+            Rectangle()
+                .fill(DesignTokens.hairline)
+                .frame(height: 1)
+
+            // Footer: Skip Tour + Back + Next / Start Using
+            HStack(spacing: 8) {
+                Button(viewModel.t("Bỏ qua hướng dẫn", "Skip Tour")) {
+                    viewModel.skipWalkthrough()
+                }
+                .buttonStyle(.plain)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(DesignTokens.secondaryText)
+
+                Spacer()
+
+                if stepIndex > 0 {
+                    Button(viewModel.t("← Quay lại", "← Back")) {
+                        viewModel.previousWalkthroughStep()
+                    }
+                    .buttonStyle(.bordered)
+                }
+
+                Button {
+                    viewModel.nextWalkthroughStep()
+                } label: {
+                    Text(
+                        isLastStep
+                            ? viewModel.t("Bắt đầu dùng", "Start Using")
+                            : viewModel.t("Tiếp theo →", "Next →")
+                    )
+                    .font(.callout.weight(.semibold))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(DesignTokens.accentGradient, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius))
+                    .foregroundStyle(Color.white)
+                }
+                .buttonStyle(.plain)
+            }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DesignTokens.cardSurface, in: RoundedRectangle(cornerRadius: DesignTokens.cardRadius))
+        .padding(16)
+        .background(DesignTokens.cardSurface, in: RoundedRectangle(cornerRadius: 12))
         .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.cardRadius)
-                .stroke(DesignTokens.hairline, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(DesignTokens.accent.opacity(0.55), lineWidth: 1.5)
         )
     }
 
-    // MARK: - Footer
+    // MARK: - Keyboard Navigation (Esc / Left / Right / Return)
 
-    private var footerBand: some View {
-        HStack(spacing: 12) {
-            Toggle(
-                viewModel.t("Không tự mở hướng dẫn lần sau", "Don't show automatically on next launch"),
-                isOn: $dontShowAgain
-            )
-            .toggleStyle(.checkbox)
-            .font(.callout)
-            .foregroundStyle(DesignTokens.secondaryText)
+    private func handleKeyEvent(_ event: NSEvent) -> Bool {
+        guard viewModel.isWalkthroughActive else { return false }
+        guard event.window?.isKeyWindow == true, NSApp.modalWindow == nil else { return false }
+        guard event.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return false }
 
-            Spacer()
-
-            if activeSection != .create {
-                Button(viewModel.t("Tiếp theo", "Next")) {
-                    switch activeSection {
-                    case .explore:
-                        activeSection = .clean
-                    case .clean:
-                        activeSection = .create
-                    case .create:
-                        break
-                    }
-                }
-                .buttonStyle(.bordered)
-            }
-
-            Button {
-                viewModel.dismissUserGuide(dontShowAgain: dontShowAgain)
-            } label: {
-                Text(viewModel.t("Bắt đầu sử dụng", "Get Started"))
-                    .font(.callout.weight(.semibold))
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 7)
-                    .background(DesignTokens.accentGradient, in: RoundedRectangle(cornerRadius: DesignTokens.controlRadius))
-                    .foregroundStyle(Color.white)
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.escape, modifiers: [])
+        switch event.keyCode {
+        case 53: // Esc
+            viewModel.skipWalkthrough()
+            return true
+        case 124, 36, 76: // Right arrow, Return, Enter
+            viewModel.nextWalkthroughStep()
+            return true
+        case 123: // Left arrow
+            viewModel.previousWalkthroughStep()
+            return true
+        default:
+            return false
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
-        .background(DesignTokens.panelBackground)
     }
 
-    // MARK: - Section Data
+    // MARK: - 9 Hands-On Steps Content (VI / EN)
 
-    private func cards(for section: GuideSection) -> [FeatureCardItem] {
-        switch section {
-        case .explore:
-            return [
-                FeatureCardItem(
-                    id: "library",
-                    title: viewModel.t("Thư viện", "Library"),
-                    badge: viewModel.t("OCR & Tìm ngữ nghĩa", "OCR & Semantic Search"),
-                    badgeTint: DesignTokens.accent,
-                    description: viewModel.t(
-                        "Duyệt toàn bộ ảnh & video tốc độ 60-120fps, lọc nhanh theo Chủ đề AI hoặc Khuôn mặt, và tìm kiếm tức thì không dấu.",
-                        "Browse your full library at 60-120fps, filter by offline AI Categories or People, and search instantly across OCR and scenes."
+    private func stepContent(for index: Int) -> WalkthroughStepContent {
+        switch index {
+        case 0:
+            return WalkthroughStepContent(
+                index: 0,
+                target: .topScanBar,
+                tabTitle: viewModel.t("Thanh điều khiển chính", "Global Top Bar"),
+                title: viewModel.t("Chọn Phạm vi & Quét lần đầu", "Choose Scope & Run First Scan"),
+                steps: [
+                    viewModel.t(
+                        "Chọn phạm vi thời gian (30 ngày / 1 năm / Tất cả ảnh) hoặc bấm \"Mở thư mục ngoài...\" để quét ổ cứng di động.",
+                        "Pick a date/album scope (30 Days / 1 Year / All Photos) or click \"Open Folder...\" for external drives."
                     ),
-                    highlights: [
-                        viewModel.t(
-                            "Tìm chữ trong ảnh (OCR): gõ \"hoa don\", \"wifi\", \"slide\" để tìm ảnh chụp màn hình và tài liệu ngay lập tức.",
-                            "Live Text OCR: search \"receipt\", \"wifi\", or \"invoice\" to locate screenshots and documents immediately."
-                        ),
-                        viewModel.t(
-                            "Tìm theo số người & cảnh vật: gõ \"2 người\", \"1 người\", \"không có người\", \"biển\", \"cafe\" hoặc \"2 người biển\".",
-                            "Face-count & scene intents: search \"2 people\", \"1 person\", \"no people\", \"beach\", \"coffee\", or combined \"2 people beach\"."
-                        )
-                    ],
-                    targetTab: .library
-                ),
-                FeatureCardItem(
-                    id: "people",
-                    title: viewModel.t("Chọn People", "People Studio"),
-                    badge: "512-D ArcFace",
-                    badgeTint: DesignTokens.accentViolet,
-                    description: viewModel.t(
-                        "Nhận diện khuôn mặt 512-D CoreML chạy trực tiếp trên Apple Neural Engine — gom chính xác cùng 1 người qua nhiều góc mặt, kiểu tóc và ánh sáng.",
-                        "Offline 512-D CoreML ArcFace recognition on Apple Neural Engine — accurately groups one person across lighting, glasses, and angles."
-                    ),
-                    highlights: [
-                        viewModel.t(
-                            "Quy trình A -> A+B: bấm chọn mẫu A ở cột trái, chuyển qua tab \"Tìm & Link ảnh bị hụt\" để nối thêm mẫu B, C.",
-                            "Iterative A -> A+B linking: pick seed A on the left, then link missed photos in \"Find & Link Missed\" to expand the group."
-                        ),
-                        viewModel.t(
-                            "Loại trừ đối nghịch: bấm X hoặc \"Loại người này\" để dạy bộ lọc loại sạch người khác; bật \"Chỉ ảnh chụp 1 mình\" hoặc \"Ẩn mặt nhỏ (PiP)\" khi cần.",
-                            "Contrastive exclusion: mark any wrong match or face card to reject that other person globally, or filter solo/corner-PiP shots."
-                        )
-                    ],
-                    targetTab: .people
-                ),
-                FeatureCardItem(
-                    id: "visualSearch",
-                    title: viewModel.t("Tìm ảnh tương tự", "Visual Search"),
-                    badge: "< 0.1s",
-                    badgeTint: DesignTokens.keep,
-                    description: viewModel.t(
-                        "Tìm ngược mọi ảnh giống hệt hoặc cùng bối cảnh trong bộ nhớ đệm SQLite chỉ trong chưa đầy 0.1 giây.",
-                        "Reverse-search your SQLite feature-print index in under 0.1 seconds to find matching angles or duplicate copies."
-                    ),
-                    highlights: [
-                        viewModel.t(
-                            "Kéo thả bất kỳ ảnh nào từ Finder/trình duyệt vào khung mẫu, hoặc chuột phải bất kỳ ảnh nào trong app -> \"Tìm ảnh tương tự\".",
-                            "Drag and drop any image from Finder or browser, or right-click any photo inside the app -> \"Find Similar Photos\"."
-                        ),
-                        viewModel.t(
-                            "Kéo thanh ngưỡng giống (50% - 95%) để thu hẹp hoặc mở rộng kết quả theo thời gian thực.",
-                            "Adjust the similarity threshold slider (50% - 95%) live without re-scanning."
-                        )
-                    ],
-                    targetTab: .visualSearch
+                    viewModel.t(
+                        "Bấm \"Quét ngay\" để phân tích 100% offline trên Apple Silicon (từ lần sau mở lên sẽ nạp sẵn cache tức thì).",
+                        "Click \"Scan Now\" to analyze 100% offline on Apple Silicon (subsequent launches restore instantly from cache)."
+                    )
+                ],
+                proTip: viewModel.t(
+                    "Mọi thao tác xóa đều chuyển an toàn vào Đã xóa gần đây (30 ngày) hoặc Thùng rác macOS.",
+                    "Every deletion moves safely to Recently Deleted (30 days) or macOS Trash."
                 )
-            ]
+            )
 
-        case .clean:
-            return [
-                FeatureCardItem(
-                    id: "storage",
-                    title: viewModel.t("Dung lượng", "Storage Insights"),
-                    badge: viewModel.t("Tổng quan", "Overview"),
-                    badgeTint: DesignTokens.accent,
-                    description: viewModel.t(
-                        "Nhìn rõ ngay nhóm nào đang chiếm nhiều dung lượng nhất trong thư viện và ước tính số GB có thể giải phóng.",
-                        "See exactly which categories take up the most space and how many gigabytes you can safely reclaim."
+        case 1:
+            return WalkthroughStepContent(
+                index: 1,
+                target: .librarySearch,
+                tabTitle: viewModel.t("Thư viện", "Library"),
+                title: viewModel.t("Tìm ảnh thông minh bằng chữ & số người", "Smart OCR, Scene & Face-Count Search"),
+                steps: [
+                    viewModel.t(
+                        "Gõ \"2 người\", \"1 người\", \"biển\", \"cafe\" hoặc chữ trong ảnh (\"hoa don\", \"wifi\") vào ô tìm kiếm đang sáng.",
+                        "Type \"2 people\", \"1 person\", \"beach\", \"coffee\" or Live Text OCR (\"receipt\", \"wifi\") into the highlighted bar."
                     ),
-                    highlights: [
-                        viewModel.t(
-                            "Phân tích chi tiết Video nặng, Live Photos, Screenshots, Ảnh trùng lặp, Ảnh mờ và RAW — bấm vào từng dòng để nhảy thẳng tới nơi xử lý.",
-                            "Tracks Heavy Videos, Live Photos, Screenshots, Duplicates, Blurry/Low-Quality, and RAW — click any row to jump straight to it."
-                        ),
-                        viewModel.t(
-                            "Danh sách Top 20 tệp nặng nhất kèm nút Xem lớn và Nén nhanh chỉ với 1 bấm.",
-                            "Includes Top 20 Largest Files with 1-click Preview and Compress actions."
-                        )
-                    ],
-                    targetTab: .storage
-                ),
-                FeatureCardItem(
-                    id: "junk",
-                    title: viewModel.t("Dọn rác", "Junk Cleaner"),
-                    badge: viewModel.t("An toàn 30 ngày", "30-Day Safe"),
-                    badgeTint: DesignTokens.warning,
-                    description: viewModel.t(
-                        "Phát hiện ảnh chụp màn hình, ảnh mờ/tối và video nặng kèm bộ lọc tách riêng ảnh không có người.",
-                        "Finds screenshots, blurry/dark shots, heavy videos, and empty albums with a dedicated non-people filter."
+                    viewModel.t(
+                        "Chuyển sang \"Chủ đề\" hoặc \"Người\" ở thanh trên để lọc nhanh toàn bộ thư viện.",
+                        "Switch to \"Category\" or \"People\" above to browse filtered slices instantly."
                     ),
-                    highlights: [
-                        viewModel.t(
-                            "Bấm bộ lọc \"Không có người\" hoặc nút \"Chọn tất cả không phải người\" để dọn sạch rác mà không lo xóa nhầm ảnh kỷ niệm.",
-                            "Use the \"No People\" filter or 1-click \"Select All Non-People\" to clean clutter without risking portraits."
-                        ),
-                        viewModel.t(
-                            "Tự phát hiện và dọn sạch các album rỗng (0 ảnh) như Instagram (0), CapCut (0) mà không chạm vào ảnh nào.",
-                            "Detects and removes empty 0-photo albums safely without touching any photos."
-                        )
-                    ],
-                    targetTab: .junk
-                ),
-                FeatureCardItem(
-                    id: "similar",
-                    title: viewModel.t("Ảnh tương tự", "Similar Picker"),
-                    badge: viewModel.t("Độ giống & Auto-Mark", "Match & Auto-Mark"),
-                    badgeTint: DesignTokens.destructive,
-                    description: viewModel.t(
-                        "Gom các loạt ảnh chụp liên tiếp và ảnh trùng; chỉnh Độ giống (Chặt/Vừa/Rộng) & Gom trùng khác ngày ngay trong thanh công cụ của tab này.",
-                        "Groups burst shots and duplicates; tune Match Sensitivity (Tight/Medium/Wide) and Cross-day duplicates directly inside this tab."
-                    ),
-                    highlights: [
-                        viewModel.t(
-                            "Chọn luật tự chấm ảnh đẹp (Auto-Mark), bật \"Gộp Yêu thích & Album\" để không mất tim/album từ bản trùng, hoặc gom vào \"Album Xem lại\" trước khi xóa.",
-                            "Choose Auto-Mark tie-breakers, enable \"Merge Favorites & Albums\" to preserve metadata, or stage duplicates in a Review Album first."
-                        ),
-                        viewModel.t(
-                            "Hỗ trợ \"Giữ cả nhóm\", Shift+Click chọn dải, và phím tắt 1-9 (chọn giữ), Space (xem lớn), Enter (chốt nhóm).",
-                            "Supports \"Keep Group\", Shift+Click range selection, and keyboard shortcuts 1-9 (toggle keep), Space (preview), Enter (commit)."
-                        )
-                    ],
-                    targetTab: .similar
-                ),
-                FeatureCardItem(
-                    id: "compression",
-                    title: viewModel.t("Nén & Tiết kiệm", "Compression"),
-                    badge: "HEIC & H.265",
-                    badgeTint: DesignTokens.keep,
-                    description: viewModel.t(
-                        "Nén phần cứng ảnh HEIC & Video HEVC/H.265 và chuyển Live Photo sang ảnh tĩnh HEIC giữ nguyên ngày chụp, GPS và album.",
-                        "Hardware HEIC/H.265 compression and Live Photo to static HEIC conversion while preserving capture date, GPS, favorites, and albums."
-                    ),
-                    highlights: [
-                        viewModel.t(
-                            "Bấm \"Xem trước\" trên ảnh để kéo thanh trượt so sánh Trước/Sau và kiểm tra dung lượng thực tế trước khi chạy hàng loạt.",
-                            "Click \"Preview\" on any photo for an interactive Before/After split slider and exact byte savings before batch processing."
-                        ),
-                        viewModel.t(
-                            "Tự động bỏ qua tệp tiết kiệm dưới 15%; bản gốc luôn được chuyển vào Đã xóa gần đây (30 ngày).",
-                            "Automatically skips files saving under 15%; originals always move safely into Recently Deleted (30 days)."
-                        )
-                    ],
-                    targetTab: .compression
+                    viewModel.t(
+                        "Click chọn 0ms hoặc giữ Shift + Click để chọn hàng loạt rồi thêm vào Chọn ảnh & Video / Nén / Xóa.",
+                        "Single-click with 0ms delay or Shift + Click ranges to batch-pick, compress, or clean."
+                    )
+                ],
+                proTip: viewModel.t(
+                    "Có thể kết hợp nhiều điều kiện chặt (AND), ví dụ gõ \"2 người biển\" để tìm đúng ảnh đôi ở biển.",
+                    "Combine tokens with strict AND logic, e.g. \"2 people beach\" for couple beach shots."
                 )
-            ]
+            )
 
-        case .create:
-            return [
-                FeatureCardItem(
-                    id: "storyPicker",
-                    title: viewModel.t("Chọn ảnh & Video", "Story & Video"),
-                    badge: "1080p MP4",
-                    badgeTint: DesignTokens.favorite,
-                    description: viewModel.t(
-                        "Tự động lọc ra 20-80 ảnh đẹp nhất trải đều theo dòng thời gian cho 1 người hoặc ảnh chụp chung nhiều người, rồi dựng Video 1080p offline.",
-                        "Auto-picks 20-80 best photos across your timeline for one person or group shots, then renders a 1080p MP4 offline."
+        case 2:
+            return WalkthroughStepContent(
+                index: 2,
+                target: .peopleFaceGrid,
+                tabTitle: viewModel.t("Chọn People", "People Studio"),
+                title: viewModel.t("Gom người chuẩn xác bằng 512-D ArcFace", "Precision 512-D ArcFace People Linking"),
+                steps: [
+                    viewModel.t(
+                        "Bấm chọn thẻ khuôn mặt mẫu A ở cột trái để lọc tức thì toàn bộ ảnh khớp.",
+                        "Click face seed A in the left rail to filter all matching photos immediately."
                     ),
-                    highlights: [
-                        viewModel.t(
-                            "Bật \"Kèm ảnh toàn thân/cảnh cùng chuyến đi\" để không bỏ lỡ ảnh biển/du lịch chụp xa hoặc quay lưng trong cùng ngày đi chơi.",
-                            "Enable \"Include Same-Trip Full-Body/Scenic\" so distant beach and travel shots from the same outing stay included."
-                        ),
-                        viewModel.t(
-                            "Bấm \"Xáo trộn\" để đảo thứ tự ngẫu nhiên, lưu thành Album Photos, xuất thư mục đánh số (001_yyyy-MM-dd.jpg) hoặc tạo Video 1080p có Ken Burns & nhạc nền.",
-                            "Click \"Shuffle\" anytime, sync to a custom Photos album, export numbered files, or render a 1080p Ken Burns video with background music."
-                        )
-                    ],
-                    targetTab: .storyPicker
-                ),
-                FeatureCardItem(
-                    id: "scopeAndFolder",
-                    title: viewModel.t("Phạm vi quét & Thư mục ngoài", "Scan Scope & External Folders"),
-                    badge: viewModel.t("Linh hoạt", "Flexible"),
-                    badgeTint: DesignTokens.accent,
-                    description: viewModel.t(
-                        "Chọn phạm vi ở thanh trên (30 ngày, 90 ngày, 1 năm, Tất cả ảnh, Album) hoặc quét trực tiếp thư mục trên máy / ổ cứng di động.",
-                        "Choose your scope in the top bar (30 days, 90 days, 1 year, All Photos, Album) or scan any local folder or external drive."
+                    viewModel.t(
+                        "Nếu thiếu góc chụp/kiểu tóc khác, mở tab \"Tìm & Link ảnh bị hụt\" rồi bấm thêm mẫu B để gộp thành A + B.",
+                        "If other angles or glasses were missed, open \"Find & Link Missed\" and click seed B to expand A + B."
                     ),
-                    highlights: [
-                        viewModel.t(
-                            "Bấm \"Mở thư mục ngoài...\" trên thanh trên để quét ảnh/video ngoài Apple Photos — mọi thao tác xóa sẽ đưa vào Thùng rác macOS (Trash).",
-                            "Click \"Open Folder...\" in the top bar to scan external drives — deletions always move reversibly to macOS Trash."
-                        ),
-                        viewModel.t(
-                            "Bạn có thể mở lại bảng Hướng dẫn này bất cứ lúc nào từ nút \"Hướng dẫn sử dụng\" ở cuối thanh bên trái.",
-                            "You can reopen this guide anytime from the \"User Guide\" button at the bottom of the left sidebar."
-                        )
-                    ],
-                    targetTab: nil
+                    viewModel.t(
+                        "Bấm X hoặc \"Loại người này\" để loại trừ người khác, đặt tên rồi bấm \"Lưu người này\".",
+                        "Click X or \"Mark Other Person\" to exclude look-alikes, name the person, and save permanently."
+                    )
+                ],
+                proTip: viewModel.t(
+                    "Bật \"Ẩn mặt nhỏ / góc ảnh (PiP)\" để bỏ ảnh chụp màn hình gọi video mà vẫn giữ ảnh toàn thân đi biển.",
+                    "Enable \"Hide Corner PiP Faces\" to filter tiny video-call corners while keeping full-body travel shots."
                 )
-            ]
+            )
+
+        case 3:
+            return WalkthroughStepContent(
+                index: 3,
+                target: .visualSearchDropzone,
+                tabTitle: viewModel.t("Tìm ảnh tương tự", "Visual Search"),
+                title: viewModel.t("Tìm ngược ảnh tương tự trong < 0.1 giây", "Instant Reverse Visual Search (< 0.1s)"),
+                steps: [
+                    viewModel.t(
+                        "Kéo thả bất kỳ ảnh nào từ Finder, Zalo hay trình duyệt vào khung sáng (hoặc bấm \"Chọn ảnh từ máy...\").",
+                        "Drag and drop any image from Finder or browser into the highlighted dropzone (or click \"Choose Image...\")."
+                    ),
+                    viewModel.t(
+                        "Hoặc chuột phải bất kỳ ảnh nào ở mọi tab trong app -> chọn \"Tìm ảnh tương tự\".",
+                        "Or right-click any photo inside the app and pick \"Find Similar Photos\"."
+                    ),
+                    viewModel.t(
+                        "Kéo thanh \"Ngưỡng giống tối thiểu\" (50% - 95%) để lọc kết quả tức thì từ cache SQLite.",
+                        "Drag the similarity threshold slider (50% - 95%) to refine matches live from SQLite cache."
+                    )
+                ],
+                proTip: viewModel.t(
+                    "Rất tiện khi cần tìm bản gốc sắc nét của một ảnh đã bị nén gửi qua chat.",
+                    "Ideal for locating the sharp original of a compressed photo sent over chat."
+                )
+            )
+
+        case 4:
+            return WalkthroughStepContent(
+                index: 4,
+                target: .storageBreakdown,
+                tabTitle: viewModel.t("Dung lượng", "Storage Insights"),
+                title: viewModel.t("Xem nhóm nào đang ngốn nhiều dung lượng nhất", "Spot Your Biggest Space Hogs"),
+                steps: [
+                    viewModel.t(
+                        "Kiểm tra nhanh Video nặng, Live Photos, Screenshots, Ảnh trùng lặp, Ảnh mờ và RAW chiếm bao nhiêu GB.",
+                        "Inspect how much space Heavy Videos, Live Photos, Screenshots, Duplicates, Blurry shots, and RAW take."
+                    ),
+                    viewModel.t(
+                        "Bấm trực tiếp vào từng thanh nhóm đang sáng để nhảy thẳng sang tab xử lý tương ứng.",
+                        "Click any highlighted category bar to jump directly to its cleanup or compression tab."
+                    )
+                ],
+                proTip: viewModel.t(
+                    "Cuộn xuống dưới cùng để xem Top 20 tệp nặng nhất kèm nút Xem lớn và Nén nhanh 1 bấm.",
+                    "Scroll down for your Top 20 Largest Files with 1-click Preview and Compress buttons."
+                )
+            )
+
+        case 5:
+            return WalkthroughStepContent(
+                index: 5,
+                target: .junkNonPeopleBar,
+                tabTitle: viewModel.t("Dọn rác", "Junk Cleaner"),
+                title: viewModel.t("Dọn rác siêu nhanh mà không đụng ảnh người", "Fast Junk Cleanup Without Touching Portraits"),
+                steps: [
+                    viewModel.t(
+                        "Bấm bộ lọc \"Không có người\" hoặc nút \"Chọn tất cả không phải người\" trên thanh sáng.",
+                        "Click the \"No People\" filter or 1-click \"Select All Non-People\" in the highlighted toolbar."
+                    ),
+                    viewModel.t(
+                        "Nếu có dải \"Album rỗng (0 ảnh)\" phía trên, bấm \"Dọn sạch album rỗng\" để dọn sạch vỏ album thừa.",
+                        "If empty 0-photo albums appear above, click \"Clean Empty Albums\" to remove empty shells safely."
+                    ),
+                    viewModel.t(
+                        "Bấm chuyển vào Đã xóa gần đây — bạn vẫn có 30 ngày để hoàn tác trong Apple Photos.",
+                        "Move selected clutter to Recently Deleted — fully reversible for 30 days in Apple Photos."
+                    )
+                ],
+                proTip: viewModel.t(
+                    "Giữ Shift + Click để chọn nhanh cả dải ảnh rác liên tiếp và nhấn Space để xem lớn.",
+                    "Use Shift + Click for fast range selection and press Space anytime to inspect full-res."
+                )
+            )
+
+        case 6:
+            return WalkthroughStepContent(
+                index: 6,
+                target: .similarControlsBar,
+                tabTitle: viewModel.t("Ảnh tương tự", "Similar Picker"),
+                title: viewModel.t("Lọc ảnh chụp liên tiếp & ảnh trùng chuẩn xác", "Review Burst Shots & Duplicates"),
+                steps: [
+                    viewModel.t(
+                        "Chỉnh \"Độ giống\" (Chặt / Vừa / Rộng) và \"Gom trùng khác ngày\" ngay trên thanh đang sáng.",
+                        "Adjust \"Match\" sensitivity (Tight / Medium / Wide) and \"Cross-day duplicates\" right here."
+                    ),
+                    viewModel.t(
+                        "Chọn luật tự chấm ảnh đẹp (Auto-Mark) và giữ bật \"Gộp Yêu thích & Album\" để không mất dữ liệu từ bản trùng.",
+                        "Pick an Auto-Mark rule and keep \"Merge Favorites & Albums\" ON so metadata transfers to the keeper."
+                    ),
+                    viewModel.t(
+                        "Dùng \"Giữ cả nhóm\", gom vào \"Album Xem lại\" trước khi xóa, hoặc bấm phím 1-9 / Space / Enter ở chế độ Từng nhóm.",
+                        "Use \"Keep Group\", stage into \"Review Album\" first, or use shortcuts 1-9 / Space / Enter in Focus mode."
+                    )
+                ],
+                proTip: viewModel.t(
+                    "Đổi Độ giống sẽ phân nhóm lại tức thì từ cache mà không cần quét lại thư viện.",
+                    "Changing Match sensitivity re-clusters instantaneously from cache with zero rescanning."
+                )
+            )
+
+        case 7:
+            return WalkthroughStepContent(
+                index: 7,
+                target: .compressionControls,
+                tabTitle: viewModel.t("Nén & Tiết kiệm", "Compression"),
+                title: viewModel.t("Nén phần cứng & chuyển Live Photo sang ảnh tĩnh", "Hardware Compression & Live Photo Conversion"),
+                steps: [
+                    viewModel.t(
+                        "Chọn mức \"Cân bằng (Khuyên dùng)\" cho ảnh HEIC / video H.265, hoặc lọc chip \"Live Photos\".",
+                        "Pick \"Balanced (Recommended)\" for HEIC/H.265, or switch to the \"Live Photos\" filter chip."
+                    ),
+                    viewModel.t(
+                        "Bấm \"Xem trước\" trên bất kỳ ảnh nào để kéo thanh trượt so sánh Trước/Sau và xem dung lượng thực tế.",
+                        "Click \"Preview\" on any photo to drag the Before/After split slider and verify exact byte savings."
+                    ),
+                    viewModel.t(
+                        "Bấm \"Nén & Thay thế an toàn\" hoặc \"Chuyển Live Photo -> Ảnh tĩnh HEIC\" — giữ nguyên ngày chụp/GPS/album.",
+                        "Run \"Compress & Safe Replace\" or \"Convert Live Photo -> Static HEIC\" — dates, GPS, and albums stay intact."
+                    )
+                ],
+                proTip: viewModel.t(
+                    "Các tệp tiết kiệm dưới 15% tự động được bỏ qua; bản gốc luôn nằm an toàn trong Đã xóa gần đây 30 ngày.",
+                    "Files saving under 15% are automatically skipped; originals stay safely in Recently Deleted for 30 days."
+                )
+            )
+
+        default:
+            return WalkthroughStepContent(
+                index: 8,
+                target: .storyAutoPickPanel,
+                tabTitle: viewModel.t("Chọn ảnh & Video", "Story & Video"),
+                title: viewModel.t("Tự chọn ảnh đẹp & dựng Video 1080p offline", "Auto-Pick Best Moments & 1080p Video Maker"),
+                steps: [
+                    viewModel.t(
+                        "Chọn 1 người hoặc nhiều người chụp chung ở dải mặt đang sáng (hoặc để trống để lấy toàn thư viện).",
+                        "Select one or multiple people in the highlighted strip (or leave empty for the whole library)."
+                    ),
+                    viewModel.t(
+                        "Bấm \"Tự chọn ảnh đẹp\" — chế độ \"Kèm ảnh toàn thân/cảnh cùng chuyến đi\" sẽ giữ trọn cả ảnh đi biển/du lịch.",
+                        "Click \"Auto-Pick Best\" — \"Include Same-Trip Full-Body/Scenic\" keeps full-body beach and travel shots."
+                    ),
+                    viewModel.t(
+                        "Bấm \"Xáo trộn\" nếu muốn đảo thứ tự, rồi lưu Album Photos, xuất thư mục đánh số hoặc \"Tạo Video (.mp4 1080p)\".",
+                        "Click \"Shuffle\" to randomize order, then save a Photos album, export numbered photos, or render 1080p MP4."
+                    )
+                ],
+                proTip: viewModel.t(
+                    "Bạn có thể mở lại hướng dẫn tương tác này bất cứ lúc nào ở nút \"Hướng dẫn sử dụng\" cuối thanh bên trái.",
+                    "Reopen this interactive walkthrough anytime via \"User Guide\" at the bottom of the left sidebar."
+                )
+            )
         }
     }
 }

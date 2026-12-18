@@ -29,9 +29,6 @@ public struct ContentView: View {
         .sheet(item: $viewModel.previewComparisonGroup) { group in
             SimilarComparisonSheet(group: group, viewModel: viewModel)
         }
-        .sheet(isPresented: $viewModel.showUserGuide) {
-            UserGuideView(viewModel: viewModel)
-        }
         .alert(
             viewModel.t("Đã xảy ra lỗi", "An Error Occurred"),
             isPresented: Binding(
@@ -175,6 +172,7 @@ public struct ContentView: View {
             ZStack(alignment: .bottom) {
                 VStack(spacing: 0) {
                     compactTopBar
+                        .coachmarkTarget(.topScanBar)
                     if viewModel.isScanning {
                         Rectangle()
                             .fill(DesignTokens.hairline)
@@ -224,6 +222,11 @@ public struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(DesignTokens.canvasBackground)
+        .overlayPreferenceValue(CoachmarkTargetPreferenceKey.self) { anchors in
+            if viewModel.isWalkthroughActive {
+                InteractiveWalkthroughOverlay(viewModel: viewModel, anchors: anchors)
+            }
+        }
         .onChange(of: viewModel.selectedScope) { _, _ in
             viewModel.persistScanPreferences()
         }
@@ -357,7 +360,7 @@ public struct ContentView: View {
                     .padding(.vertical, 1)
 
                 Button {
-                    viewModel.openUserGuide()
+                    viewModel.startWalkthrough()
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "book.pages")

@@ -19,6 +19,7 @@ public struct StoryPickerView: View {
     public var body: some View {
         VStack(spacing: 0) {
             autoPickControlPanel
+                .coachmarkTarget(.storyAutoPickPanel)
             Rectangle()
                 .fill(DesignTokens.hairline)
                 .frame(height: 1)

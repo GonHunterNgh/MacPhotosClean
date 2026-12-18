@@ -32,6 +32,7 @@ public struct PeopleLinkerView: View {
         HStack(spacing: 0) {
             leftFaceRail
                 .frame(width: 344)
+                .coachmarkTarget(.peopleFaceGrid)
 
             Rectangle()
                 .fill(DesignTokens.hairline)

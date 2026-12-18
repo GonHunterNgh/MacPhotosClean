@@ -17,15 +17,22 @@ public struct SimilarPickerView: View {
     public var body: some View {
         VStack(spacing: 0) {
             if !viewModel.hasScannedOnce && !viewModel.isScanning {
+                similarityDetectionBar
+                    .coachmarkTarget(.similarControlsBar)
+                Divider()
                 emptyBeforeScan
             } else if viewModel.similarGroups.isEmpty {
                 similarityDetectionBar
+                    .coachmarkTarget(.similarControlsBar)
                 Divider()
                 allDoneState
             } else {
-                modeAndFilterBar
-                Divider()
-                similarityDetectionBar
+                VStack(spacing: 0) {
+                    modeAndFilterBar
+                    Divider()
+                    similarityDetectionBar
+                }
+                .coachmarkTarget(.similarControlsBar)
                 Divider()
 
                 switch viewModel.similarViewMode {
@@ -970,6 +977,7 @@ public struct SimilarPickerView: View {
     }
 
     private func handleKeyEvent(_ event: NSEvent) -> Bool {
+        guard !viewModel.isWalkthroughActive else { return false }
         guard viewModel.selectedTab == .similar else { return false }
         guard event.window?.isKeyWindow == true, NSApp.modalWindow == nil else { return false }
         guard !(event.window?.firstResponder is NSTextView) else { return false }

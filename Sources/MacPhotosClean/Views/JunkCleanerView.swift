@@ -25,6 +25,7 @@ public struct JunkCleanerView: View {
             }
 
             filterAndActionBar
+                .coachmarkTarget(.junkNonPeopleBar)
             Divider()
 
             if !viewModel.hasScannedOnce && !viewModel.isScanning {
@@ -281,6 +282,7 @@ public struct JunkCleanerView: View {
     }
 
     private func handleKeyEvent(_ event: NSEvent) -> Bool {
+        guard !viewModel.isWalkthroughActive else { return false }
         guard viewModel.selectedTab == .junk else { return false }
         guard event.window?.isKeyWindow == true, NSApp.modalWindow == nil else { return false }
         guard !(event.window?.firstResponder is NSTextView) else { return false }

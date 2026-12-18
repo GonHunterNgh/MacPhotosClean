@@ -20,6 +20,7 @@ public struct VisualSearchView: View {
     public var body: some View {
         VStack(spacing: 0) {
             queryControlPanel
+                .coachmarkTarget(.visualSearchDropzone)
             Rectangle()
                 .fill(DesignTokens.hairline)
                 .frame(height: 1)

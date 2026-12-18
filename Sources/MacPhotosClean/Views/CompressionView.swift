@@ -22,6 +22,7 @@ public struct CompressionView: View {
 
         VStack(spacing: 0) {
             topControlsBar
+                .coachmarkTarget(.compressionControls)
 
             if viewModel.isCompressing, let progress = viewModel.compressionProgress {
                 Rectangle()

@@ -41,6 +41,7 @@ public struct StorageInsightsView: View {
                                 }
                             }
                         }
+                        .coachmarkTarget(.storageBreakdown)
 
                         // Top 20 heaviest files
                         if !breakdown.topHeaviest.isEmpty {
@@ -170,7 +171,9 @@ public struct StorageInsightsView: View {
             }
             Spacer()
         }
+        .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .coachmarkTarget(.storageBreakdown)
     }
 }
 

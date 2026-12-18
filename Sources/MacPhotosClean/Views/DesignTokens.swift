@@ -268,6 +268,11 @@ public extension View {
         self.monospacedDigit()
     }
 
+    /// Registers this view's bounds as a live spotlight anchor for the Interactive Walkthrough.
+    func coachmarkTarget(_ target: CoachmarkTarget) -> some View {
+        self.anchorPreference(key: CoachmarkTargetPreferenceKey.self, value: .bounds) { [target: $0] }
+    }
+
     /// Zero-delay macOS click handler: fires `onSingleClick` immediately (0ms) on click 1,
     /// and `onDoubleClick` on click 2 without waiting `NSEvent.doubleClickInterval` (~0.5s).
     /// When `restoreSelectionOnDoubleClick` is `true` and `onDoubleClick != nil`, click 2
@@ -288,6 +293,29 @@ public extension View {
                 onSingleClick()
             }
         }
+    }
+}
+
+/// Live Spotlight targets for the v8.2 Interactive Walkthrough ("Cầm tay chỉ việc").
+public enum CoachmarkTarget: String, Hashable, CaseIterable, Sendable {
+    case topScanBar
+    case librarySearch
+    case peopleFaceGrid
+    case visualSearchDropzone
+    case storageBreakdown
+    case junkNonPeopleBar
+    case similarControlsBar
+    case compressionControls
+    case storyAutoPickPanel
+}
+
+/// Collects live layout bounds (`Anchor<CGRect>`) of walkthrough targets across the view hierarchy.
+public struct CoachmarkTargetPreferenceKey: PreferenceKey {
+    public typealias Value = [CoachmarkTarget: Anchor<CGRect>]
+    public static var defaultValue: Value { [:] }
+
+    public static func reduce(value: inout Value, nextValue: () -> Value) {
+        value.merge(nextValue()) { _, new in new }
     }
 }
 
