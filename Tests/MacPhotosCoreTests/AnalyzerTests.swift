@@ -2588,6 +2588,112 @@ final class AnalyzerTests: XCTestCase {
         XCTAssertTrue(result.similarGroups.isEmpty)
     }
 
+    // MARK: - v8.4 Search Precision, OCR Snippet & Cache Pruning Tests
+
+    func testSearchNoSubstringCollisions() {
+        let beach = PhotoItem(id: "beach", pixelWidth: 1000, pixelHeight: 800, isVideo: false, duration: 0, isScreenshot: false, isFavorite: false, estimatedFileSize: 100, categories: [.travelNature], rawLabels: ["beach", "ocean"])
+        let seat = PhotoItem(id: "seat", pixelWidth: 1000, pixelHeight: 800, isVideo: false, duration: 0, isScreenshot: false, isFavorite: false, estimatedFileSize: 100, categories: [.other], rawLabels: ["seat", "furniture"])
+        let toiletSeat = PhotoItem(id: "toilet", pixelWidth: 1000, pixelHeight: 800, isVideo: false, duration: 0, isScreenshot: false, isFavorite: false, estimatedFileSize: 100, categories: [.other], rawLabels: ["toilet_seat"])
+        let seafood = PhotoItem(id: "seafood", pixelWidth: 1000, pixelHeight: 800, isVideo: false, duration: 0, isScreenshot: false, isFavorite: false, estimatedFileSize: 100, categories: [.food], rawLabels: ["seafood", "plate"])
+        let sandal = PhotoItem(id: "sandal", pixelWidth: 1000, pixelHeight: 800, isVideo: false, duration: 0, isScreenshot: false, isFavorite: false, estimatedFileSize: 100, categories: [.other], rawLabels: ["sandal"])
+        let poolWater = PhotoItem(id: "pool", pixelWidth: 1000, pixelHeight: 800, isVideo: false, duration: 0, isScreenshot: false, isFavorite: false, estimatedFileSize: 100, categories: [.travelNature], rawLabels: ["pool", "water"])
+        let plateOCR = PhotoItem(id: "plate_ocr", pixelWidth: 1000, pixelHeight: 800, isVideo: false, duration: 0, isScreenshot: true, isFavorite: false, estimatedFileSize: 100, categories: [.documentsText], ocrText: "Biển số xe: đang cập nhật", rawLabels: ["screenshot"])
+        let textile = PhotoItem(id: "textile", pixelWidth: 1000, pixelHeight: 800, isVideo: false, duration: 0, isScreenshot: false, isFavorite: false, estimatedFileSize: 100, categories: [.other], rawLabels: ["textile"])
+        let receipt = PhotoItem(id: "receipt", pixelWidth: 1000, pixelHeight: 800, isVideo: false, duration: 0, isScreenshot: false, isFavorite: false, estimatedFileSize: 100, categories: [.documentsText], rawLabels: ["receipt"])
+        let carousel = PhotoItem(id: "carousel", pixelWidth: 1000, pixelHeight: 800, isVideo: false, duration: 0, isScreenshot: false, isFavorite: false, estimatedFileSize: 100, categories: [.other], rawLabels: ["carousel", "carton", "scarf", "carrot"])
+        let car = PhotoItem(id: "car", pixelWidth: 1000, pixelHeight: 800, isVideo: false, duration: 0, isScreenshot: false, isFavorite: false, estimatedFileSize: 100, categories: [.other], rawLabels: ["car"])
+        let blueSky = PhotoItem(id: "blue_sky", pixelWidth: 1000, pixelHeight: 800, isVideo: false, duration: 0, isScreenshot: false, isFavorite: false, estimatedFileSize: 100, categories: [.travelNature], rawLabels: ["blue_sky", "night_sky"])
+        let sunset = PhotoItem(id: "sunset", pixelWidth: 1000, pixelHeight: 800, isVideo: false, duration: 0, isScreenshot: false, isFavorite: false, estimatedFileSize: 100, categories: [.travelNature], rawLabels: ["sunset_sunrise"])
+
+        let all = [beach, seat, toiletSeat, seafood, sandal, poolWater, plateOCR, textile, receipt, carousel, car, blueSky, sunset]
+
+        let bienHits = VisionAnalyzerService.searchPhotos(query: "biển", in: all, personClusters: []).map(\.id)
+        XCTAssertEqual(bienHits, ["beach"])
+
+        let invoiceHits = VisionAnalyzerService.searchPhotos(query: "hóa đơn", in: all, personClusters: []).map(\.id)
+        XCTAssertEqual(invoiceHits, ["receipt"])
+
+        let carHits = VisionAnalyzerService.searchPhotos(query: "xe", in: all, personClusters: []).map(\.id)
+        // "plate_ocr" literally contains the OCR word "xe" and ranks after the Vision label hit "car";
+        // carousel/carton/scarf/carrot must NEVER match.
+        XCTAssertEqual(carHits, ["car", "plate_ocr"])
+
+        let sunsetHits = VisionAnalyzerService.searchPhotos(query: "hoàng hôn", in: all, personClusters: []).map(\.id)
+        XCTAssertEqual(sunsetHits, ["sunset"])
+    }
+
+    func testSearchDiacriticAwareOCR() {
+        let realSea = PhotoItem(id: "sea_ocr", pixelWidth: 800, pixelHeight: 600, isVideo: false, duration: 0, isScreenshot: true, isFavorite: false, estimatedFileSize: 100, categories: [.documentsText], ocrText: "Chuyến đi biển Vũng Tàu", rawLabels: ["screenshot"])
+        let transform = PhotoItem(id: "transform_ocr", pixelWidth: 800, pixelHeight: 600, isVideo: false, duration: 0, isScreenshot: true, isFavorite: false, estimatedFileSize: 100, categories: [.documentsText], ocrText: "Biến đổi khí hậu và biên bản họp", rawLabels: ["screenshot"])
+        let photos = [realSea, transform]
+
+        let accentedHits = VisionAnalyzerService.searchPhotos(query: "biển", in: photos, personClusters: []).map(\.id)
+        XCTAssertEqual(accentedHits, ["sea_ocr"])
+
+        let asciiHits = VisionAnalyzerService.searchPhotos(query: "bien", in: photos, personClusters: []).map(\.id)
+        XCTAssertTrue(asciiHits.contains("sea_ocr"))
+    }
+
+    func testSearchNoPeopleExcludesVisionPeopleAndVideos() {
+        let landscape = PhotoItem(id: "land", pixelWidth: 800, pixelHeight: 600, isVideo: false, duration: 0, isScreenshot: false, isFavorite: false, estimatedFileSize: 100, hasFaces: false, categories: [.travelNature], rawLabels: ["mountain"])
+        let backTurned = PhotoItem(id: "back", pixelWidth: 800, pixelHeight: 600, isVideo: false, duration: 0, isScreenshot: false, isFavorite: false, estimatedFileSize: 100, hasFaces: false, categories: [.travelNature], rawLabels: ["adult", "outdoor"])
+        let peopleCategory = PhotoItem(id: "cat_people", pixelWidth: 800, pixelHeight: 600, isVideo: false, duration: 0, isScreenshot: false, isFavorite: false, estimatedFileSize: 100, hasFaces: false, categories: [.people], rawLabels: ["mirror"])
+        let video = PhotoItem(id: "vid", pixelWidth: 800, pixelHeight: 600, isVideo: true, duration: 12, isScreenshot: false, isFavorite: false, estimatedFileSize: 1000, hasFaces: false, categories: [.video])
+
+        let hits = VisionAnalyzerService.searchPhotos(
+            query: "không có người",
+            in: [landscape, backTurned, peopleCategory, video],
+            personClusters: []
+        ).map(\.id)
+        XCTAssertEqual(hits, ["land"])
+    }
+
+    func testMatchedOCRSnippetSkipsFaceCountIntent() {
+        let doc = PhotoItem(
+            id: "doc",
+            pixelWidth: 800,
+            pixelHeight: 600,
+            isVideo: false,
+            duration: 0,
+            isScreenshot: true,
+            isFavorite: false,
+            estimatedFileSize: 100,
+            categories: [.documentsText],
+            ocrText: "Cách ứng dụng tư duy hệ thống có hiệu quả trong công việc hằng ngày tại văn phòng hiện đại"
+        )
+
+        XCTAssertNil(VisionAnalyzerService.matchedOCRSnippet(for: doc, query: "không có người"))
+        XCTAssertNil(VisionAnalyzerService.matchedOCRSnippet(for: doc, query: "2 người"))
+
+        let snippet = VisionAnalyzerService.matchedOCRSnippet(for: doc, query: "hệ thống")
+        XCTAssertNotNil(snippet)
+        XCTAssertTrue(snippet?.lowercased().contains("hệ thống") == true)
+    }
+
+    func testCachePruneStaleAndOrphanEntries() async {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("cache-prune-\(UUID().uuidString)")
+        let dbURL = tempDir.appendingPathComponent("test.sqlite")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = AnalysisCacheStore(databaseURL: dbURL)
+        let current = VisionAnalyzerService.currentCacheVersion
+        let entries = [
+            CachedPhotoAnalysis(assetID: "keep_1", cacheVersion: current, stage1Done: true, stage2Done: false),
+            CachedPhotoAnalysis(assetID: "orphan_1", cacheVersion: current, stage1Done: true, stage2Done: false),
+            CachedPhotoAnalysis(assetID: "old_v4", cacheVersion: 4, stage1Done: true, stage2Done: false),
+            CachedPhotoAnalysis(assetID: "file:///tmp/external.jpg", cacheVersion: current, stage1Done: true, stage2Done: false)
+        ]
+        await store.upsertEntries(entries)
+
+        await store.pruneStaleEntries(validAssetIDs: ["keep_1"], currentVersion: current)
+
+        let remaining = await store.loadEntries(for: ["keep_1", "orphan_1", "old_v4", "file:///tmp/external.jpg"])
+        XCTAssertNotNil(remaining["keep_1"])
+        XCTAssertNotNil(remaining["file:///tmp/external.jpg"])
+        XCTAssertNil(remaining["orphan_1"])
+        XCTAssertNil(remaining["old_v4"])
+    }
+
     // MARK: - Synthetic CGImage Helpers
 
     private static func makeSolidCGImage(width: Int, height: Int, red: UInt8, green: UInt8, blue: UInt8) -> CGImage {

@@ -660,56 +660,192 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
             nonCandidateUpdatedByID: nonCandidateUpdatedByID
         )
 
-        // Lightweight OCR pass on screenshots (cached when cache is present; skipped cleanly if imageLoader returns nil)
-        let screenshotPhotos = allScannedPhotos.filter { $0.isScreenshot && $0.ocrText == nil }
+        // Parallel lightweight OCR + face/people classification pass on screenshots
+        // (cached via "shot_v2" marker; skips cleanly if imageLoader returns nil)
+        let screenshotPhotos = allScannedPhotos.filter { $0.isScreenshot }
         var finalScannedPhotos = allScannedPhotos
         if !screenshotPhotos.isEmpty && !Task.isCancelled {
             let screenshotCache = await cache?.loadEntries(for: screenshotPhotos.map(\.id)) ?? [:]
-            var updatedOCRByID: [String: String] = [:]
-            var screenshotCacheToSave: [CachedPhotoAnalysis] = []
+            struct ScreenshotHydration: Sendable {
+                let id: String
+                let ocrText: String?
+                let hasFaces: Bool
+                let categories: [PhotoCategory]
+                let rawLabels: [String]
+                let scoreBreakdown: PhotoScoreBreakdown?
+                let cacheEntry: CachedPhotoAnalysis?
+            }
+
+            let totalShots = screenshotPhotos.count
+            var hydratedByID: [String: ScreenshotHydration] = [:]
+            hydratedByID.reserveCapacity(totalShots)
+            var shotsToAnalyze: [(shot: PhotoItem, existingEntry: CachedPhotoAnalysis?)] = []
 
             for shot in screenshotPhotos {
-                if Task.isCancelled { break }
                 if let entry = screenshotCache[shot.id],
                    entry.cacheVersion == Self.currentCacheVersion,
                    entry.stage1Done,
                    Self.modificationTimestampsMatch(entry.modificationTimestamp, shot.modificationDate) {
-                    if let text = entry.ocrText {
-                        updatedOCRByID[shot.id] = text
-                    }
-                    continue
-                }
-                if let cgImage = await imageLoader(shot.id, Self.stage2ImageSize) {
-                    let ocrText = Self.extractOCRText(from: cgImage)
-                    if let ocrText {
-                        updatedOCRByID[shot.id] = ocrText
-                    }
-                    if cache != nil {
-                        screenshotCacheToSave.append(
-                            CachedPhotoAnalysis(
-                                assetID: shot.id,
-                                cacheVersion: Self.currentCacheVersion,
-                                modificationTimestamp: shot.modificationDate?.timeIntervalSince1970,
-                                stage1Done: true,
-                                stage2Done: true,
-                                categories: [.documentsText],
-                                ocrText: ocrText,
-                                rawLabels: ["screenshot"]
-                            )
+                    if entry.rawLabels.contains("shot_v2") {
+                        hydratedByID[shot.id] = ScreenshotHydration(
+                            id: shot.id,
+                            ocrText: entry.ocrText,
+                            hasFaces: entry.hasFaces,
+                            categories: entry.categories.isEmpty ? [.documentsText] : entry.categories,
+                            rawLabels: entry.rawLabels,
+                            scoreBreakdown: entry.scoreBreakdown,
+                            cacheEntry: nil
                         )
+                        continue
                     }
+                    shotsToAnalyze.append((shot: shot, existingEntry: entry))
+                } else {
+                    shotsToAnalyze.append((shot: shot, existingEntry: nil))
                 }
             }
 
-            if !screenshotCacheToSave.isEmpty {
-                await cache?.upsertEntries(screenshotCacheToSave)
+            if !shotsToAnalyze.isEmpty && !Task.isCancelled {
+                let analyzeCount = shotsToAnalyze.count
+                let shotPhase = "Đang đọc chữ (OCR) & phân loại ảnh chụp màn hình..."
+                progress(ScanProgress(phase: shotPhase, completed: 0, total: analyzeCount))
+
+                var completedShots = 0
+                var pendingShotCache: [CachedPhotoAnalysis] = []
+                pendingShotCache.reserveCapacity(Self.cacheFlushBatchSize)
+
+                await withTaskGroup(of: ScreenshotHydration?.self) { group in
+                    var nextIdx = 0
+
+                    func enqueueNextShot() {
+                        guard nextIdx < analyzeCount, !Task.isCancelled else { return }
+                        let work = shotsToAnalyze[nextIdx]
+                        nextIdx += 1
+                        group.addTask {
+                            if Task.isCancelled { return nil }
+                            guard let cgImage = await imageLoader(work.shot.id, Self.stage2ImageSize) else {
+                                return nil
+                            }
+                            if Task.isCancelled { return nil }
+
+                            return autoreleasepool {
+                                let existingOCR = work.existingEntry?.ocrText
+                                let ocrText = existingOCR ?? Self.extractOCRText(from: cgImage)
+
+                                let faceReq = VNDetectFaceRectanglesRequest()
+                                let classifyReq = VNClassifyImageRequest()
+                                let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+                                do {
+                                    try handler.perform([faceReq, classifyReq])
+                                } catch {
+                                    try? handler.perform([faceReq])
+                                    try? handler.perform([classifyReq])
+                                }
+
+                                let faceCount = faceReq.results?.count ?? 0
+                                let rawObs = (classifyReq.results ?? []).sorted { $0.confidence > $1.confidence }
+                                let rawPairs: [(identifier: String, confidence: Float)] = rawObs.map { ($0.identifier, $0.confidence) }
+                                let topRawLabels = rawObs.filter { $0.confidence >= 0.20 }.prefix(12).map(\.identifier)
+                                let combinedLabels = Array(Set(["screenshot", "shot_v2"] + topRawLabels)).sorted()
+
+                                let hasFaces = faceCount > 0
+                                var cats = Self.mapClassificationLabels(
+                                    rawPairs,
+                                    hasFaces: hasFaces,
+                                    isVideo: false
+                                ).filter { $0 != .other }
+                                if !cats.contains(.documentsText) {
+                                    cats.append(.documentsText)
+                                }
+                                if hasFaces && !cats.contains(.people) {
+                                    cats.insert(.people, at: 0)
+                                }
+
+                                let breakdown = PhotoScoreBreakdown(
+                                    aestheticNorm: 0.0,
+                                    sharpnessNorm: 0.0,
+                                    faceCount: faceCount,
+                                    resolutionNorm: 0.0
+                                )
+
+                                let cacheEntry = CachedPhotoAnalysis(
+                                    assetID: work.shot.id,
+                                    cacheVersion: Self.currentCacheVersion,
+                                    modificationTimestamp: work.shot.modificationDate?.timeIntervalSince1970,
+                                    stage1Done: true,
+                                    stage2Done: true,
+                                    hasFaces: hasFaces,
+                                    scoreBreakdown: breakdown,
+                                    categories: cats,
+                                    ocrText: ocrText,
+                                    rawLabels: combinedLabels
+                                )
+
+                                return ScreenshotHydration(
+                                    id: work.shot.id,
+                                    ocrText: ocrText,
+                                    hasFaces: hasFaces,
+                                    categories: cats,
+                                    rawLabels: combinedLabels,
+                                    scoreBreakdown: breakdown,
+                                    cacheEntry: cacheEntry
+                                )
+                            }
+                        }
+                    }
+
+                    for _ in 0..<min(effectiveConcurrency, analyzeCount) {
+                        enqueueNextShot()
+                    }
+
+                    while let outcome = await group.next() {
+                        completedShots += 1
+                        if let outcome {
+                            hydratedByID[outcome.id] = outcome
+                            if let entry = outcome.cacheEntry, cache != nil {
+                                pendingShotCache.append(entry)
+                                if pendingShotCache.count >= Self.cacheFlushBatchSize {
+                                    let batch = pendingShotCache
+                                    pendingShotCache.removeAll(keepingCapacity: true)
+                                    await cache?.upsertEntries(batch)
+                                }
+                            }
+                        }
+
+                        if completedShots == analyzeCount || completedShots % 5 == 0 || analyzeCount <= 20 {
+                            progress(ScanProgress(phase: shotPhase, completed: completedShots, total: analyzeCount))
+                        }
+                        if !Task.isCancelled {
+                            enqueueNextShot()
+                        }
+                    }
+                }
+
+                if !pendingShotCache.isEmpty {
+                    await cache?.upsertEntries(pendingShotCache)
+                }
             }
-            if !updatedOCRByID.isEmpty {
+
+            if !hydratedByID.isEmpty {
                 finalScannedPhotos = allScannedPhotos.map { item in
-                    guard let text = updatedOCRByID[item.id] else { return item }
+                    guard let hydrated = hydratedByID[item.id] else { return item }
                     var copy = item
-                    copy.ocrText = text
+                    copy.ocrText = hydrated.ocrText
+                    copy.hasFaces = hydrated.hasFaces
+                    copy.categories = hydrated.categories
+                    copy.rawLabels = hydrated.rawLabels
+                    copy.scoreBreakdown = hydrated.scoreBreakdown
                     return copy
+                }
+
+                junkItems = junkItems.map { junk in
+                    guard junk.category == .screenshot, let hydrated = hydratedByID[junk.id] else { return junk }
+                    var updatedPhoto = junk.photo
+                    updatedPhoto.ocrText = hydrated.ocrText
+                    updatedPhoto.hasFaces = hydrated.hasFaces
+                    updatedPhoto.categories = hydrated.categories
+                    updatedPhoto.rawLabels = hydrated.rawLabels
+                    updatedPhoto.scoreBreakdown = hydrated.scoreBreakdown
+                    return JunkItem(photo: updatedPhoto, category: junk.category, reason: junk.reason)
                 }
             }
         }
@@ -1273,18 +1409,21 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
     }
 
     private static let semanticSynonyms: [(phrase: String, terms: [String])] = [
-        ("bien", ["beach", "ocean", "sea", "coast", "shore", "sand", "wave", "water"]),
-        ("hoang hon", ["sunset", "sunrise", "dusk", "sky", "twilight"]),
-        ("cafe", ["coffee", "cafe", "drink", "espresso", "latte", "beverage", "cup"]),
-        ("ca phe", ["coffee", "cafe", "drink", "espresso", "latte", "beverage", "cup"]),
+        ("bien", ["beach", "ocean", "sea", "seashore", "coast", "coastline", "shore", "sand_beach", "sand_dune", "wave", "surf"]),
+        ("hoang hon", ["sunset", "sunrise", "sunset_sunrise", "dusk", "twilight"]),
+        ("ho boi", ["pool", "swimming_pool"]),
+        ("song", ["river", "water_body"]),
+        ("ho", ["lake", "pond", "water_body"]),
+        ("cafe", ["coffee", "cafe", "espresso", "latte", "cappuccino", "beverage", "cup"]),
+        ("ca phe", ["coffee", "cafe", "espresso", "latte", "cappuccino", "beverage", "cup"]),
         ("do an", ["food", "meal", "dish", "restaurant", "cuisine", "snack", "lunch", "dinner"]),
         ("banh", ["cake", "dessert", "bakery", "pastry", "bread"]),
         ("meo", ["cat", "kitten", "feline", "pet"]),
         ("cho", ["dog", "puppy", "canine", "pet"]),
         ("nui", ["mountain", "hill", "peak", "hiking", "landscape"]),
-        ("hoa don", ["receipt", "invoice", "document", "text", "bill", "paper"]),
+        ("hoa don", ["receipt", "invoice", "bill"]),
         ("hoa", ["flower", "blossom", "plant", "garden", "bouquet"]),
-        ("tai lieu", ["document", "paper", "text", "book", "receipt", "slide", "screen"]),
+        ("tai lieu", ["document", "paper", "text", "book", "receipt", "slide", "screenshot", "handwriting"]),
         ("xe", ["car", "vehicle", "motorcycle", "automobile", "traffic", "street"]),
         ("dem", ["night", "evening", "cityscape", "neon"]),
         ("mua", ["rain", "umbrella", "wet", "storm"]),
@@ -1292,6 +1431,77 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
         ("chan dung", ["portrait", "person", "people", "selfie", "face"]),
         ("du lich", ["travel", "landscape", "beach", "mountain", "scenery", "outdoor"])
     ]
+
+    private static let personIndicatorLabelTokens: Set<String> = [
+        "people", "person", "adult", "child", "teen", "human",
+        "portrait", "selfie", "face", "crowd", "baby", "toddler", "man", "woman"
+    ]
+
+    public static func hasAnyPersonSignal(in photo: PhotoItem) -> Bool {
+        if effectiveFaceCount(for: photo) > 0 { return true }
+        if photo.categories.contains(.people) { return true }
+        return photo.rawLabels.contains { raw in
+            let norm = normalizeSearchText(raw)
+            let tokens = norm.split { $0 == "_" || $0.isWhitespace }
+            return tokens.contains { personIndicatorLabelTokens.contains(String($0)) }
+        }
+    }
+
+    private static func labelMatchesTerm(_ normalizedLabel: String, term: String) -> Bool {
+        if normalizedLabel == term { return true }
+        let labelSpaced = normalizedLabel.replacingOccurrences(of: "_", with: " ")
+        let termSpaced = term.replacingOccurrences(of: "_", with: " ")
+        if termSpaced.contains(" ") {
+            return labelSpaced == termSpaced
+        }
+        let tokens = normalizedLabel.split { $0 == "_" || $0.isWhitespace }
+        return tokens.contains { String($0) == term }
+    }
+
+    private static func hasVietnameseDiacritics(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        return lower != normalizeSearchText(lower)
+    }
+
+    private static func ocrMatchesPhrase(
+        rawOCRLower: String,
+        paddedFoldedOCR: String,
+        ocrWords: Set<String>,
+        rawPhrase: String?,
+        foldedPhrase: String,
+        preferExactDiacritics: Bool
+    ) -> Bool {
+        guard !foldedPhrase.isEmpty else { return false }
+
+        // Exclude Vietnamese license-plate text ("biển số" / "biển số xe") when searching "biển" (beach)
+        let candidateFolded: String
+        if foldedPhrase == "bien" {
+            candidateFolded = paddedFoldedOCR
+                .replacingOccurrences(of: " bien so xe ", with: " ")
+                .replacingOccurrences(of: " bien so ", with: " ")
+        } else {
+            candidateFolded = paddedFoldedOCR
+        }
+
+        if preferExactDiacritics, let rawPhrase, hasVietnameseDiacritics(rawPhrase) {
+            let lowerRawPhrase = rawPhrase.lowercased()
+            let paddedRaw = " " + rawOCRLower.split { !$0.isLetter && !$0.isNumber }.joined(separator: " ") + " "
+            let filteredRaw = foldedPhrase == "bien"
+                ? paddedRaw
+                    .replacingOccurrences(of: " biển số xe ", with: " ")
+                    .replacingOccurrences(of: " biển số ", with: " ")
+                : paddedRaw
+            return filteredRaw.contains(" \(lowerRawPhrase) ")
+        }
+
+        if foldedPhrase.contains(" ") {
+            return candidateFolded.contains(" \(foldedPhrase) ")
+        }
+        if foldedPhrase == "bien" {
+            return candidateFolded.contains(" bien ")
+        }
+        return ocrWords.contains(foldedPhrase)
+    }
 
     public static func normalizeSearchText(_ raw: String) -> String {
         let prefolded = raw
@@ -1316,8 +1526,10 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
 
     private struct SearchSemanticUnit {
         let phrase: String
+        let rawPhrase: String?
         let expandedTerms: Set<String>
         let isPureSingleDigit: Bool
+        let isSynonymExpanded: Bool
     }
 
     private static func effectiveFaceCount(for photo: PhotoItem) -> Int {
@@ -1393,8 +1605,20 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
         return (nil, normalizedQuery)
     }
 
-    private static func buildSemanticUnits(from remainingQuery: String) -> [SearchSemanticUnit] {
+    private static func buildSemanticUnits(from remainingQuery: String, rawQuery: String) -> [SearchSemanticUnit] {
         var working = " " + remainingQuery.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") + " "
+        let rawTokens = rawQuery
+            .lowercased()
+            .split(whereSeparator: { $0.isWhitespace })
+            .map(String.init)
+        var rawTokenByFolded: [String: String] = [:]
+        for tok in rawTokens {
+            let folded = normalizeSearchText(tok)
+            if rawTokenByFolded[folded] == nil {
+                rawTokenByFolded[folded] = tok
+            }
+        }
+        let rawLowerNormalized = rawTokens.joined(separator: " ")
         var units: [SearchSemanticUnit] = []
 
         // Greedily extract multi-word synonym phrases first (e.g. "hoa don", "hoang hon", "do an")
@@ -1408,7 +1632,16 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
                 working.replaceSubrange(range, with: " ")
                 var terms = Set<String>([entry.phrase])
                 for term in entry.terms { terms.insert(term) }
-                units.append(SearchSemanticUnit(phrase: entry.phrase, expandedTerms: terms, isPureSingleDigit: false))
+                let matchedRaw = extractRawPhraseMatching(foldedPhrase: entry.phrase, in: rawLowerNormalized)
+                units.append(
+                    SearchSemanticUnit(
+                        phrase: entry.phrase,
+                        rawPhrase: matchedRaw,
+                        expandedTerms: terms,
+                        isPureSingleDigit: false,
+                        isSynonymExpanded: true
+                    )
+                )
             }
         }
 
@@ -1424,32 +1657,120 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
 
         for token in leftoverTokens {
             var terms = Set<String>([token])
+            let hasSyns = singleWordLookup[token] != nil
             if let syns = singleWordLookup[token] {
                 for term in syns { terms.insert(term) }
             }
             let isSingleDigit = token.count == 1 && token.allSatisfy(\.isNumber)
-            units.append(SearchSemanticUnit(phrase: token, expandedTerms: terms, isPureSingleDigit: isSingleDigit))
+            units.append(
+                SearchSemanticUnit(
+                    phrase: token,
+                    rawPhrase: rawTokenByFolded[token],
+                    expandedTerms: terms,
+                    isPureSingleDigit: isSingleDigit,
+                    isSynonymExpanded: hasSyns
+                )
+            )
         }
 
         return units
     }
 
-    /// Accent-insensitive & VI<->EN semantic search with explicit face-count intent parsing
-    /// and strict multi-token AND matching across OCR text, Vision raw labels, categories, and custom person names.
+    private static func extractRawPhraseMatching(foldedPhrase: String, in rawLowerNormalized: String) -> String? {
+        let targetTokens = foldedPhrase.split(whereSeparator: \.isWhitespace).map(String.init)
+        let rawWords = rawLowerNormalized.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !targetTokens.isEmpty, targetTokens.count <= rawWords.count else { return nil }
+        for start in 0...(rawWords.count - targetTokens.count) {
+            let slice = rawWords[start..<(start + targetTokens.count)]
+            if zip(slice, targetTokens).allSatisfy({ normalizeSearchText($0.0) == $0.1 }) {
+                return slice.joined(separator: " ")
+            }
+        }
+        return nil
+    }
+
+    /// Returns a compact OCR snippet centered around the matched query token, or `nil` for pure face-count filters.
+    public static func matchedOCRSnippet(for photo: PhotoItem, query: String) -> String? {
+        guard let rawOCR = photo.ocrText, !rawOCR.isEmpty else { return nil }
+        let trimmedRawQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedRawQuery.isEmpty else { return nil }
+
+        let normalizedQuery = normalizeSearchText(trimmedRawQuery)
+        guard !normalizedQuery.isEmpty else { return nil }
+
+        let (_, remainingQuery) = parseFaceCountIntent(from: normalizedQuery)
+        guard !remainingQuery.isEmpty else { return nil }
+
+        let queryHasDiacritics = hasVietnameseDiacritics(trimmedRawQuery)
+        let units = buildSemanticUnits(from: remainingQuery, rawQuery: trimmedRawQuery)
+        guard !units.isEmpty else { return nil }
+
+        let rawOCRLower = rawOCR.lowercased()
+        let foldedOCR = normalizeSearchText(rawOCR)
+        let ocrWords = Set(foldedOCR.split { !$0.isLetter && !$0.isNumber }.map(String.init))
+        let paddedFoldedOCR = " " + foldedOCR.split { !$0.isLetter && !$0.isNumber }.joined(separator: " ") + " "
+
+        for unit in units {
+            let matched = ocrMatchesPhrase(
+                rawOCRLower: rawOCRLower,
+                paddedFoldedOCR: paddedFoldedOCR,
+                ocrWords: ocrWords,
+                rawPhrase: unit.rawPhrase,
+                foldedPhrase: unit.phrase,
+                preferExactDiacritics: queryHasDiacritics
+            )
+            guard matched else { continue }
+
+            let searchTarget = (queryHasDiacritics ? unit.rawPhrase : nil) ?? unit.phrase
+            let matchRange: Range<String.Index>?
+            if queryHasDiacritics, let rawPhrase = unit.rawPhrase, hasVietnameseDiacritics(rawPhrase) {
+                matchRange = rawOCR.range(of: rawPhrase, options: [.caseInsensitive])
+            } else {
+                matchRange = rawOCR.range(of: searchTarget, options: [.caseInsensitive, .diacriticInsensitive])
+            }
+
+            let collapsed = rawOCR.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard collapsed.count > 90, let range = matchRange else {
+                return String(collapsed.prefix(90))
+            }
+
+            let lowerOffset = rawOCR.distance(from: rawOCR.startIndex, to: range.lowerBound)
+            let clampedOffset = max(0, min(collapsed.count, lowerOffset))
+            let windowStartOffset = max(0, clampedOffset - 30)
+            let windowEndOffset = min(collapsed.count, windowStartOffset + 90)
+            let startIdx = collapsed.index(collapsed.startIndex, offsetBy: windowStartOffset)
+            let endIdx = collapsed.index(collapsed.startIndex, offsetBy: windowEndOffset)
+            let prefix = windowStartOffset > 0 ? "…" : ""
+            let suffix = windowEndOffset < collapsed.count ? "…" : ""
+            return "\(prefix)\(collapsed[startIdx..<endIdx].trimmingCharacters(in: .whitespaces))\(suffix)"
+        }
+
+        return nil
+    }
+
+    /// Accent-insensitive & VI<->EN semantic search with explicit face-count intent parsing,
+    /// exact Vision label matching, diacritic-aware OCR matching, and strict multi-token AND.
     public static func searchPhotos(
         query: String,
         in photos: [PhotoItem],
         personClusters: [PersonCluster]
     ) -> [PhotoItem] {
-        let normalizedQuery = normalizeSearchText(query)
+        let trimmedRawQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedQuery = normalizeSearchText(trimmedRawQuery)
         guard !normalizedQuery.isEmpty else { return photos }
 
+        let queryHasDiacritics = hasVietnameseDiacritics(trimmedRawQuery)
         let (faceIntent, remainingQuery) = parseFaceCountIntent(from: normalizedQuery)
 
-        // Apply face-count intent FIRST so queries like "2 người" NEVER leak 0-face or 1-face photos
+        // Apply face-count intent FIRST so queries like "2 người" / "không có người" never leak wrong counts
         let pool: [PhotoItem]
         if let faceIntent {
-            pool = photos.filter { faceIntent.matches(effectiveFaceCount(for: $0)) }
+            switch faceIntent {
+            case .exact(0):
+                pool = photos.filter { !$0.isVideo && !Self.hasAnyPersonSignal(in: $0) }
+            default:
+                pool = photos.filter { faceIntent.matches(effectiveFaceCount(for: $0)) }
+            }
         } else {
             pool = photos
         }
@@ -1458,7 +1779,7 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
             return pool
         }
 
-        let units = buildSemanticUnits(from: remainingQuery)
+        let units = buildSemanticUnits(from: remainingQuery, rawQuery: trimmedRawQuery)
         guard !units.isEmpty else {
             return pool
         }
@@ -1505,10 +1826,14 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
                 continue
             }
 
+            let rawOCRLower = photo.ocrText.flatMap { $0.isEmpty ? nil : $0.lowercased() }
             let normOCR: String? = photo.ocrText.flatMap { $0.isEmpty ? nil : normalizeSearchText($0) }
-            let ocrWords: Set<String>? = normOCR.map { text in
+            let ocrWords: Set<String> = normOCR.map { text in
                 Set(text.split { !$0.isLetter && !$0.isNumber }.map(String.init))
-            }
+            } ?? []
+            let paddedFoldedOCR: String = normOCR.map { text in
+                " " + text.split { !$0.isLetter && !$0.isNumber }.joined(separator: " ") + " "
+            } ?? ""
             let normLabels: [String] = photo.rawLabels.map { normalizeSearchText($0) }
             let normCategories: [(display: String, raw: String)] = photo.categories.map {
                 (display: normalizeSearchText($0.displayName), raw: normalizeSearchText($0.rawValue))
@@ -1520,40 +1845,68 @@ public final class VisionAnalyzerService: VisionAnalyzing, Sendable {
             for (unitIdx, unit) in units.enumerated() {
                 var unitRank: Int?
 
-                // 1. OCR match (pure single-digit requires whole-word token so "2" never matches "2025" or "12%")
-                if let normOCR {
+                let ocrHit: Bool
+                if let rawOCRLower, normOCR != nil {
                     if unit.isPureSingleDigit {
-                        if ocrWords?.contains(unit.phrase) == true {
-                            unitRank = 0
+                        ocrHit = ocrWords.contains(unit.phrase)
+                    } else {
+                        ocrHit = ocrMatchesPhrase(
+                            rawOCRLower: rawOCRLower,
+                            paddedFoldedOCR: paddedFoldedOCR,
+                            ocrWords: ocrWords,
+                            rawPhrase: unit.rawPhrase,
+                            foldedPhrase: unit.phrase,
+                            preferExactDiacritics: queryHasDiacritics
+                        )
+                    }
+                } else {
+                    ocrHit = false
+                }
+
+                let labelHit: Bool
+                if !unit.isPureSingleDigit && !normLabels.isEmpty {
+                    labelHit = normLabels.contains { label in
+                        unit.expandedTerms.contains { term in
+                            Self.labelMatchesTerm(label, term: term)
                         }
-                    } else if normOCR.contains(unit.phrase) {
-                        unitRank = 0
                     }
+                } else {
+                    labelHit = false
                 }
 
-                // 2. Custom person cluster name match
-                if unitRank == nil && unitPersonAssetSets[unitIdx].contains(photo.id) {
-                    unitRank = 1
-                }
+                let personHit = unitPersonAssetSets[unitIdx].contains(photo.id)
 
-                // 3. Vision raw labels + VI<->EN synonym match
-                if unitRank == nil && !unit.isPureSingleDigit && !normLabels.isEmpty {
-                    let labelHit = normLabels.contains { label in
-                        unit.expandedTerms.contains { term in label.contains(term) }
-                    }
-                    if labelHit {
-                        unitRank = 2
-                    }
-                }
-
-                // 4. Category match
-                if unitRank == nil && !unit.isPureSingleDigit && !normCategories.isEmpty {
-                    let catHit = normCategories.contains { cat in
+                let catHit: Bool
+                if !unit.isPureSingleDigit && !normCategories.isEmpty {
+                    catHit = normCategories.contains { cat in
                         cat.display.contains(unit.phrase)
                             || cat.raw.contains(unit.phrase)
                             || unit.expandedTerms.contains { term in cat.display.contains(term) || cat.raw.contains(term) }
                     }
-                    if catHit {
+                } else {
+                    catHit = false
+                }
+
+                if unit.isSynonymExpanded {
+                    // For scene intents ("biển", "đồ ăn", "hoàng hôn"): Vision label > Person > OCR > Category
+                    if labelHit {
+                        unitRank = 0
+                    } else if personHit {
+                        unitRank = 1
+                    } else if ocrHit {
+                        unitRank = 2
+                    } else if catHit {
+                        unitRank = 3
+                    }
+                } else {
+                    // For literal queries (names, brands, invoice codes): OCR > Person > Vision label > Category
+                    if ocrHit {
+                        unitRank = 0
+                    } else if personHit {
+                        unitRank = 1
+                    } else if labelHit {
+                        unitRank = 2
+                    } else if catHit {
                         unitRank = 3
                     }
                 }

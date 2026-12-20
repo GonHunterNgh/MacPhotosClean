@@ -51,26 +51,62 @@ public struct SimilarPickerView: View {
                 }
             }
         }
-        .alert("Dọn nhanh tất cả nhóm ảnh tương tự", isPresented: $showQuickCleanConfirm) {
-            Button("Hủy", role: .cancel) {}
-            Button("Giữ đề xuất & Xóa phần còn lại", role: .destructive) {
+        .alert(
+            viewModel.t("Dọn nhanh tất cả nhóm ảnh tương tự", "Quick Clean All Similar Groups"),
+            isPresented: $showQuickCleanConfirm
+        ) {
+            Button(viewModel.t("Hủy", "Cancel"), role: .cancel) {}
+            Button(
+                viewModel.t("Giữ đề xuất & Xóa phần còn lại", "Keep Best & Remove Rest"),
+                role: .destructive
+            ) {
                 Task { await viewModel.quickCleanAllGroups() }
             }
         } message: {
             let summary = viewModel.quickCleanAllSummary
             Text(
-                "Tự động giữ lại \(summary.keepCount) ảnh đề xuất (mỗi nhóm 1 ảnh) và chuyển \(summary.deleteCount) ảnh tương tự còn lại (ước tính \(Formatters.fileSize(summary.freedBytes))) vào \"Đã xóa gần đây\" trong Apple Photos?"
+                viewModel.isFolderScope
+                    ? viewModel.t(
+                        "Tự động giữ lại \(summary.keepCount) ảnh đề xuất (mỗi nhóm 1 ảnh) và chuyển \(summary.deleteCount) tệp tương tự còn lại (ước tính \(Formatters.fileSize(summary.freedBytes))) vào Thùng rác macOS?",
+                        "Keep \(summary.keepCount) recommended photos (1 per group) and move \(summary.deleteCount) similar files (est. \(Formatters.fileSize(summary.freedBytes))) to macOS Trash?"
+                    )
+                    : viewModel.t(
+                        "Tự động giữ lại \(summary.keepCount) ảnh đề xuất (mỗi nhóm 1 ảnh) và chuyển \(summary.deleteCount) ảnh tương tự còn lại (ước tính \(Formatters.fileSize(summary.freedBytes))) vào \"Đã xóa gần đây\" trong Apple Photos?",
+                        "Keep \(summary.keepCount) recommended photos (1 per group) and move \(summary.deleteCount) similar photos (est. \(Formatters.fileSize(summary.freedBytes))) to \"Recently Deleted\" in Apple Photos?"
+                    )
             )
         }
-        .alert("Xác nhận xóa hàng loạt ảnh trùng", isPresented: $showBulkDeleteConfirm) {
-            Button("Hủy", role: .cancel) {}
-            Button("Chuyển \(viewModel.allGroupsSelectionSummary.deleteCount) ảnh vào Đã xóa gần đây", role: .destructive) {
+        .alert(
+            viewModel.t("Xác nhận xóa hàng loạt ảnh trùng", "Confirm Bulk Duplicate Delete"),
+            isPresented: $showBulkDeleteConfirm
+        ) {
+            Button(viewModel.t("Hủy", "Cancel"), role: .cancel) {}
+            Button(
+                viewModel.isFolderScope
+                    ? viewModel.t(
+                        "Chuyển \(viewModel.allGroupsSelectionSummary.deleteCount) tệp vào Thùng rác",
+                        "Move \(viewModel.allGroupsSelectionSummary.deleteCount) files to Trash"
+                    )
+                    : viewModel.t(
+                        "Chuyển \(viewModel.allGroupsSelectionSummary.deleteCount) ảnh vào Đã xóa gần đây",
+                        "Move \(viewModel.allGroupsSelectionSummary.deleteCount) items to Recently Deleted"
+                    ),
+                role: .destructive
+            ) {
                 Task { await viewModel.deleteAllMarkedDuplicatesAcrossGroups() }
             }
         } message: {
             let summary = viewModel.allGroupsSelectionSummary
             Text(
-                "Giữ an toàn \(summary.keptCount) ảnh đang chọn giữ và chuyển \(summary.deleteCount) ảnh trùng đã đánh dấu (ước tính giải phóng ~\(Formatters.fileSize(summary.freedBytes))) vào \"Đã xóa gần đây\" trong Apple Photos? Bạn vẫn có thể khôi phục trong 30 ngày."
+                viewModel.isFolderScope
+                    ? viewModel.t(
+                        "Giữ an toàn \(summary.keptCount) ảnh đang chọn giữ và chuyển \(summary.deleteCount) tệp trùng đã đánh dấu (ước tính giải phóng ~\(Formatters.fileSize(summary.freedBytes))) vào Thùng rác macOS?",
+                        "Safely keep \(summary.keptCount) selected photos and move \(summary.deleteCount) marked duplicates (est. ~\(Formatters.fileSize(summary.freedBytes))) to macOS Trash?"
+                    )
+                    : viewModel.t(
+                        "Giữ an toàn \(summary.keptCount) ảnh đang chọn giữ và chuyển \(summary.deleteCount) ảnh trùng đã đánh dấu (ước tính giải phóng ~\(Formatters.fileSize(summary.freedBytes))) vào \"Đã xóa gần đây\" trong Apple Photos? Bạn vẫn có thể khôi phục trong 30 ngày.",
+                        "Safely keep \(summary.keptCount) selected photos and move \(summary.deleteCount) marked duplicates (est. ~\(Formatters.fileSize(summary.freedBytes))) to \"Recently Deleted\" in Apple Photos? You can restore them within 30 days."
+                    )
             )
         }
         .onChange(of: viewModel.similarityPreset) { _, _ in
@@ -98,7 +134,7 @@ public struct SimilarPickerView: View {
             FlowLayout(spacing: 8, lineSpacing: 6) {
                 Picker(viewModel.t("Chế độ xem", "View Mode"), selection: $viewModel.similarViewMode) {
                     ForEach(SimilarViewMode.allCases) { mode in
-                        Text(mode.rawValue).tag(mode)
+                        Text(mode.title(lang: viewModel.appLanguage)).tag(mode)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -108,7 +144,7 @@ public struct SimilarPickerView: View {
                 if viewModel.similarViewMode == .allGroups {
                     ForEach(SimilarGroupFilter.allCases) { filter in
                         QuietFilterChip(
-                            title: filter.rawValue,
+                            title: filter.title(lang: viewModel.appLanguage),
                             count: viewModel.similarGroupCount(for: filter),
                             isSelected: viewModel.similarGroupFilter == filter
                         ) {

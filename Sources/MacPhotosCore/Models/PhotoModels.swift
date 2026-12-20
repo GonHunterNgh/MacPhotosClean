@@ -696,6 +696,11 @@ public protocol AnalysisCaching: Sendable {
     func loadSavedPeople() async -> [SavedPersonGroup]
     func savePersonGroup(_ group: SavedPersonGroup) async
     func deletePersonGroup(id: String) async
+    func pruneStaleEntries(validAssetIDs: Set<String>?, currentVersion: Int) async
+}
+
+public extension AnalysisCaching {
+    func pruneStaleEntries(validAssetIDs: Set<String>?, currentVersion: Int) async {}
 }
 
 public struct PhotoItem: Identifiable, Hashable, Sendable {

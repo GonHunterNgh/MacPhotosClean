@@ -65,26 +65,56 @@ public struct JunkCleanerView: View {
                 .background(DesignTokens.canvasBackground)
             }
         }
-        .alert("Xác nhận chuyển vào Đã xóa gần đây", isPresented: $showDeleteConfirm) {
-            Button("Hủy", role: .cancel) {}
-            Button("Chuyển \(viewModel.selectedJunkIDs.count) ảnh", role: .destructive) {
+        .alert(
+            viewModel.isFolderScope
+                ? viewModel.t("Xác nhận chuyển vào Thùng rác macOS", "Confirm Move to macOS Trash")
+                : viewModel.t("Xác nhận chuyển vào Đã xóa gần đây", "Confirm Move to Recently Deleted"),
+            isPresented: $showDeleteConfirm
+        ) {
+            Button(viewModel.t("Hủy", "Cancel"), role: .cancel) {}
+            Button(
+                viewModel.t(
+                    "Chuyển \(viewModel.selectedJunkIDs.count) ảnh",
+                    "Move \(viewModel.selectedJunkIDs.count) items"
+                ),
+                role: .destructive
+            ) {
                 Task { await viewModel.deleteSelectedJunk() }
             }
         } message: {
             Text(
-                "Chuyển \(viewModel.selectedJunkIDs.count) mục đã chọn (ước tính \(Formatters.fileSize(viewModel.selectedJunkBytes))) vào thư mục \"Đã xóa gần đây\" trong Apple Photos? Bạn vẫn có thể khôi phục trong 30 ngày."
+                viewModel.isFolderScope
+                    ? viewModel.t(
+                        "Chuyển \(viewModel.selectedJunkIDs.count) tệp đã chọn (ước tính \(Formatters.fileSize(viewModel.selectedJunkBytes))) vào Thùng rác macOS? Bạn có thể khôi phục từ Thùng rác.",
+                        "Move \(viewModel.selectedJunkIDs.count) selected files (est. \(Formatters.fileSize(viewModel.selectedJunkBytes))) to macOS Trash? You can restore them from Trash."
+                    )
+                    : viewModel.t(
+                        "Chuyển \(viewModel.selectedJunkIDs.count) mục đã chọn (ước tính \(Formatters.fileSize(viewModel.selectedJunkBytes))) vào thư mục \"Đã xóa gần đây\" trong Apple Photos? Bạn vẫn có thể khôi phục trong 30 ngày.",
+                        "Move \(viewModel.selectedJunkIDs.count) selected items (est. \(Formatters.fileSize(viewModel.selectedJunkBytes))) to \"Recently Deleted\" in Apple Photos? You can restore them within 30 days."
+                    )
             )
         }
-        .alert("Dọn sạch album rỗng?", isPresented: $showEmptyAlbumsConfirm) {
-            Button("Hủy", role: .cancel) {}
-            Button("Xóa \(viewModel.emptyAlbums.count) album rỗng", role: .destructive) {
+        .alert(viewModel.t("Dọn sạch album rỗng?", "Delete Empty Albums?"), isPresented: $showEmptyAlbumsConfirm) {
+            Button(viewModel.t("Hủy", "Cancel"), role: .cancel) {}
+            Button(
+                viewModel.t(
+                    "Xóa \(viewModel.emptyAlbums.count) album rỗng",
+                    "Delete \(viewModel.emptyAlbums.count) empty albums"
+                ),
+                role: .destructive
+            ) {
                 Task { await viewModel.deleteAllEmptyAlbums() }
             }
         } message: {
             let names = viewModel.emptyAlbums.prefix(5).map(\.title).joined(separator: ", ")
-            let suffix = viewModel.emptyAlbums.count > 5 ? " và \(viewModel.emptyAlbums.count - 5) album khác" : ""
+            let suffix = viewModel.emptyAlbums.count > 5
+                ? viewModel.t(" và \(viewModel.emptyAlbums.count - 5) album khác", " and \(viewModel.emptyAlbums.count - 5) more")
+                : ""
             Text(
-                "Xóa \(viewModel.emptyAlbums.count) album trống (0 ảnh): \(names)\(suffix). Thao tác này chỉ xóa vỏ album rỗng — hoàn toàn không xóa bất kỳ ảnh hay video nào trong Apple Photos."
+                viewModel.t(
+                    "Xóa \(viewModel.emptyAlbums.count) album trống (0 ảnh): \(names)\(suffix). Thao tác này chỉ xóa vỏ album rỗng — hoàn toàn không xóa bất kỳ ảnh hay video nào trong Apple Photos.",
+                    "Delete \(viewModel.emptyAlbums.count) empty albums (0 photos): \(names)\(suffix). Only empty album containers are removed — no photos or videos are deleted."
+                )
             )
         }
         .onAppear {
@@ -129,7 +159,7 @@ public struct JunkCleanerView: View {
             FlowLayout(spacing: 8, lineSpacing: 6) {
                 ForEach(JunkFilter.allOptions) { filter in
                     QuietFilterChip(
-                        title: filter.title,
+                        title: filter.title(lang: viewModel.appLanguage),
                         count: viewModel.junkCount(for: filter),
                         isSelected: viewModel.junkFilter == filter
                     ) {
@@ -142,9 +172,9 @@ public struct JunkCleanerView: View {
                     .noWrap()
                 }
 
-                Picker("Lọc theo người", selection: $viewModel.junkPeopleFilter) {
+                Picker(viewModel.t("Lọc theo người", "People Filter"), selection: $viewModel.junkPeopleFilter) {
                     ForEach(JunkPeopleFilter.allCases) { option in
-                        Text(option.rawValue).tag(option)
+                        Text(option.title(lang: viewModel.appLanguage)).tag(option)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -201,7 +231,17 @@ public struct JunkCleanerView: View {
                     }
                 }
 
-                Button("Chuyển \(viewModel.selectedJunkIDs.count) ảnh vào Đã xóa gần đây") {
+                Button(
+                    viewModel.isFolderScope
+                        ? viewModel.t(
+                            "Chuyển \(viewModel.selectedJunkIDs.count) tệp vào Thùng rác macOS",
+                            "Move \(viewModel.selectedJunkIDs.count) files to macOS Trash"
+                        )
+                        : viewModel.t(
+                            "Chuyển \(viewModel.selectedJunkIDs.count) ảnh vào Đã xóa gần đây",
+                            "Move \(viewModel.selectedJunkIDs.count) items to Recently Deleted"
+                        )
+                ) {
                     showDeleteConfirm = true
                 }
                 .buttonStyle(.borderedProminent)

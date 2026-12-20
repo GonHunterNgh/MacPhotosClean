@@ -251,7 +251,13 @@ public actor AnalysisCacheStore: AnalysisCaching {
             modification_timestamp = excluded.modification_timestamp,
             stage1_done = excluded.stage1_done,
             stage2_done = excluded.stage2_done,
-            feature_print = COALESCE(excluded.feature_print, photo_analysis_cache.feature_print),
+            feature_print = CASE
+                WHEN excluded.modification_timestamp IS NOT photo_analysis_cache.modification_timestamp
+                    OR excluded.cache_version != photo_analysis_cache.cache_version
+                    OR excluded.stage2_done = 0
+                THEN excluded.feature_print
+                ELSE COALESCE(excluded.feature_print, photo_analysis_cache.feature_print)
+            END,
             aesthetic_score = excluded.aesthetic_score,
             is_utility = excluded.is_utility,
             laplacian_variance = excluded.laplacian_variance,
@@ -413,6 +419,50 @@ public actor AnalysisCacheStore: AnalysisCaching {
 
         if executeSQL("COMMIT;", on: db) {
             committed = true
+            invalidateInMemoryCaches()
+        }
+    }
+
+    public func pruneStaleEntries(validAssetIDs: Set<String>?, currentVersion: Int) async {
+        guard let db = ensureOpen() else { return }
+        var didModify = false
+
+        var versionStmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "DELETE FROM photo_analysis_cache WHERE cache_version < ?;", -1, &versionStmt, nil) == SQLITE_OK,
+           let versionStmt {
+            sqlite3_bind_int(versionStmt, 1, Int32(currentVersion))
+            if sqlite3_step(versionStmt) == SQLITE_DONE, sqlite3_changes(db) > 0 {
+                didModify = true
+            }
+            sqlite3_finalize(versionStmt)
+        }
+
+        if let validAssetIDs {
+            var existingIDs = Set<String>()
+            var selectStmt: OpaquePointer?
+            if sqlite3_prepare_v2(
+                db,
+                "SELECT asset_id FROM photo_analysis_cache WHERE asset_id NOT LIKE 'file://%';",
+                -1,
+                &selectStmt,
+                nil
+            ) == SQLITE_OK, let selectStmt {
+                while sqlite3_step(selectStmt) == SQLITE_ROW {
+                    if let cStr = sqlite3_column_text(selectStmt, 0) {
+                        existingIDs.insert(String(cString: cStr))
+                    }
+                }
+                sqlite3_finalize(selectStmt)
+            }
+
+            let orphans = existingIDs.subtracting(validAssetIDs)
+            if !orphans.isEmpty {
+                await deleteEntries(for: Array(orphans))
+                didModify = true
+            }
+        }
+
+        if didModify {
             invalidateInMemoryCaches()
         }
     }

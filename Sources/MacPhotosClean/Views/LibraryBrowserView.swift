@@ -85,14 +85,33 @@ public struct LibraryBrowserView: View {
                 )
             }
         }
-        .alert("Xác nhận chuyển vào Đã xóa gần đây", isPresented: $showDeleteConfirm) {
-            Button("Hủy", role: .cancel) {}
-            Button("Chuyển \(viewModel.selectedLibraryIDs.count) ảnh", role: .destructive) {
+        .alert(
+            viewModel.isFolderScope
+                ? viewModel.t("Xác nhận chuyển vào Thùng rác macOS", "Confirm Move to macOS Trash")
+                : viewModel.t("Xác nhận chuyển vào Đã xóa gần đây", "Confirm Move to Recently Deleted"),
+            isPresented: $showDeleteConfirm
+        ) {
+            Button(viewModel.t("Hủy", "Cancel"), role: .cancel) {}
+            Button(
+                viewModel.t(
+                    "Chuyển \(viewModel.selectedLibraryIDs.count) ảnh",
+                    "Move \(viewModel.selectedLibraryIDs.count) items"
+                ),
+                role: .destructive
+            ) {
                 Task { await viewModel.deleteSelectedLibraryPhotos() }
             }
         } message: {
             Text(
-                "Chuyển \(viewModel.selectedLibraryIDs.count) mục đã chọn (~\(Formatters.fileSize(viewModel.selectedLibraryBytes))) vào \"Đã xóa gần đây\" trong Apple Photos? Bạn vẫn có thể khôi phục trong 30 ngày."
+                viewModel.isFolderScope
+                    ? viewModel.t(
+                        "Chuyển \(viewModel.selectedLibraryIDs.count) tệp đã chọn (~\(Formatters.fileSize(viewModel.selectedLibraryBytes))) vào Thùng rác macOS? Bạn có thể khôi phục từ Thùng rác.",
+                        "Move \(viewModel.selectedLibraryIDs.count) selected files (~\(Formatters.fileSize(viewModel.selectedLibraryBytes))) to macOS Trash? You can restore them from Trash."
+                    )
+                    : viewModel.t(
+                        "Chuyển \(viewModel.selectedLibraryIDs.count) mục đã chọn (~\(Formatters.fileSize(viewModel.selectedLibraryBytes))) vào \"Đã xóa gần đây\" trong Apple Photos? Bạn vẫn có thể khôi phục trong 30 ngày.",
+                        "Move \(viewModel.selectedLibraryIDs.count) selected items (~\(Formatters.fileSize(viewModel.selectedLibraryBytes))) to \"Recently Deleted\" in Apple Photos? You can restore them within 30 days."
+                    )
             )
         }
     }
@@ -101,23 +120,23 @@ public struct LibraryBrowserView: View {
 
     private func topControlsBar(displayedCount: Int) -> some View {
         FlowLayout(spacing: 10, lineSpacing: 8) {
-            Picker("Chế độ xem", selection: $viewModel.librarySubMode) {
+            Picker(viewModel.t("Chế độ xem", "View Mode"), selection: $viewModel.librarySubMode) {
                 ForEach(LibrarySubMode.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
+                    Text(mode.title(lang: viewModel.appLanguage)).tag(mode)
                 }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 240)
+            .frame(width: 250)
 
             HStack(spacing: 6) {
                 Text(viewModel.t("Sắp xếp:", "Sort:"))
                     .font(.callout)
                     .foregroundStyle(DesignTokens.secondaryText)
                     .noWrap()
-                Picker("Sắp xếp", selection: $viewModel.librarySort) {
+                Picker(viewModel.t("Sắp xếp", "Sort"), selection: $viewModel.librarySort) {
                     ForEach(LibrarySort.allCases) { sort in
-                        Text(sort.rawValue).tag(sort)
+                        Text(sort.title(lang: viewModel.appLanguage)).tag(sort)
                     }
                 }
                 .labelsHidden()
@@ -181,44 +200,25 @@ public struct LibraryBrowserView: View {
                 showMobileCLIPPopover.toggle()
             } label: {
                 StudioBadge(
-                    viewModel.isMobileCLIPInstalled
-                        ? viewModel.t("MobileCLIP: Sẵn sàng", "MobileCLIP: Ready")
-                        : viewModel.t("MobileCLIP: Tùy chọn", "MobileCLIP: Optional"),
-                    tint: viewModel.isMobileCLIPInstalled ? DesignTokens.keep : DesignTokens.secondaryText
+                    viewModel.t("AI Tìm kiếm: Offline", "Offline AI Search"),
+                    tint: DesignTokens.keep
                 )
             }
             .buttonStyle(.plain)
             .popover(isPresented: $showMobileCLIPPopover, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(viewModel.t("Mô hình MobileCLIP tùy chọn", "Optional MobileCLIP Model"))
+                    Text(viewModel.t("Tìm kiếm AI offline tích hợp", "Built-in Offline AI Search"))
                         .font(.headline)
                     Text(
                         viewModel.t(
-                            "Tìm kiếm OCR (Tiếng Việt/Anh) và ngữ cảnh cơ bản đã hoạt động sẵn 100% offline. Bạn có thể đặt thêm gói MobileCLIP*.mlmodelc vào thư mục bên dưới để mở rộng tìm kiếm ngữ nghĩa sâu mà không làm nặng bộ cài.",
-                            "Vietnamese/English OCR and built-in scene search work out of the box offline. Optionally drop a MobileCLIP*.mlmodelc bundle into the folder below without bloating the app installer."
+                            "Chạy 100% trên máy bằng Apple Vision, không gửi ảnh ra ngoài:\n• Chữ trong ảnh (OCR Tiếng Việt / Anh)\n• Cảnh vật (biển, hoàng hôn, hồ bơi, cafe, đồ ăn, hóa đơn, tài liệu, xe, mèo, chó...)\n• Lọc số người: \"không có người\", \"1 người\", \"2 người\"\n• Tên người đã lưu trong Chọn People",
+                            "Runs 100% on-device using Apple Vision, zero cloud uploads:\n• In-photo text (Vietnamese / English OCR)\n• Scenes (beach, sunset, pool, coffee, food, receipt, document, car, cat, dog...)\n• People-count filters: \"no people\", \"1 person\", \"2 people\"\n• Custom names saved in People Linker"
                         )
                     )
                     .font(.caption)
                     .foregroundStyle(DesignTokens.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(width: 310)
-
-                    Text(viewModel.mobileCLIPFolderURL.path)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(DesignTokens.tertiaryText)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
-                        .frame(width: 310, alignment: .leading)
-
-                    HStack {
-                        Spacer()
-                        Button(viewModel.t("Mở thư mục", "Open Folder")) {
-                            showMobileCLIPPopover = false
-                            viewModel.openMobileCLIPFolder()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                    }
+                    .frame(width: 330, alignment: .leading)
                 }
                 .padding(14)
             }
@@ -229,29 +229,7 @@ public struct LibraryBrowserView: View {
     }
 
     private func matchedOCRSnippet(for photo: PhotoItem, query: String) -> String? {
-        guard !query.isEmpty, let ocr = photo.ocrText, !ocr.isEmpty else { return nil }
-        let normalizedQuery = query
-            .replacingOccurrences(of: "đ", with: "d")
-            .replacingOccurrences(of: "Đ", with: "d")
-            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
-        let tokens = normalizedQuery.split(whereSeparator: \.isWhitespace).map(String.init)
-        guard !tokens.isEmpty else { return nil }
-
-        let lines = ocr
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-
-        for line in lines {
-            let foldedLine = line
-                .replacingOccurrences(of: "đ", with: "d")
-                .replacingOccurrences(of: "Đ", with: "d")
-                .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
-            if tokens.contains(where: { foldedLine.contains($0) }) {
-                return line
-            }
-        }
-        return nil
+        VisionAnalyzerService.matchedOCRSnippet(for: photo, query: query)
     }
 
     // MARK: - Category Chip Strip
@@ -260,7 +238,7 @@ public struct LibraryBrowserView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 QuietFilterChip(
-                    title: "Tất cả",
+                    title: viewModel.t("Tất cả", "All"),
                     count: viewModel.allPhotos.count,
                     isSelected: viewModel.selectedCategory == nil
                 ) {
@@ -322,7 +300,7 @@ public struct LibraryBrowserView: View {
                                             : DesignTokens.canvasBackground
                                     )
                                     .frame(width: 80, height: 80)
-                                Text("Tất cả")
+                                Text(viewModel.t("Tất cả", "All"))
                                     .font(.callout.weight(.semibold))
                                     .foregroundStyle(
                                         viewModel.selectedPersonID == nil
@@ -338,11 +316,11 @@ public struct LibraryBrowserView: View {
                                     )
                             )
 
-                            Text("Mọi người")
+                            Text(viewModel.t("Mọi người", "Everyone"))
                                 .font(.caption.weight(viewModel.selectedPersonID == nil ? .semibold : .medium))
                                 .foregroundStyle(DesignTokens.primaryText)
                                 .lineLimit(1)
-                            Text("\(viewModel.allPhotos.count) ảnh")
+                            Text(viewModel.t("\(viewModel.allPhotos.count) ảnh", "\(viewModel.allPhotos.count) items"))
                                 .font(.caption2)
                                 .foregroundStyle(DesignTokens.secondaryText)
                                 .tabularDigits()
@@ -424,7 +402,11 @@ public struct LibraryBrowserView: View {
             .noWrap()
             .disabled(viewModel.isPerformingAction)
 
-            Button(viewModel.t("Chuyển vào Đã xóa gần đây", "Move to Recently Deleted")) {
+            Button(
+                viewModel.isFolderScope
+                    ? viewModel.t("Chuyển vào Thùng rác macOS", "Move to macOS Trash")
+                    : viewModel.t("Chuyển vào Đã xóa gần đây", "Move to Recently Deleted")
+            ) {
                 showDeleteConfirm = true
             }
             .buttonStyle(.borderedProminent)
@@ -443,15 +425,20 @@ public struct LibraryBrowserView: View {
     private var emptyBeforeScanState: some View {
         VStack(spacing: 12) {
             Spacer()
-            Text("Thư viện ảnh thông minh")
+            Text(viewModel.t("Thư viện ảnh thông minh", "Smart Photo Library"))
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(DesignTokens.primaryText)
-            Text("Bấm \"Quét\" ở thanh trên để nạp ảnh, phân loại theo Chủ đề (Người, Đồ ăn, Du lịch, Thú cưng...) và gom nhóm Khuôn mặt offline trên máy.")
+            Text(
+                viewModel.t(
+                    "Bấm \"Quét ngay\" ở thanh trên để nạp ảnh, phân loại theo Chủ đề (Người, Đồ ăn, Du lịch, Thú cưng...) và gom nhóm Khuôn mặt offline trên máy.",
+                    "Click \"Scan Now\" above to index photos, categorize scenes (People, Food, Travel, Pets...), and cluster faces offline on-device."
+                )
+            )
                 .font(.callout)
                 .foregroundStyle(DesignTokens.secondaryText)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 480)
-            Button("Quét ngay") {
+            Button(viewModel.t("Quét ngay", "Scan Now")) {
                 viewModel.startScan()
             }
             .buttonStyle(.borderedProminent)

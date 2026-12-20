@@ -53,6 +53,14 @@ public enum LibrarySubMode: String, CaseIterable, Identifiable, Sendable {
     case people = "Người"
 
     public var id: String { rawValue }
+
+    public func title(lang: AppLanguage) -> String {
+        switch self {
+        case .all: return L("Tất cả", "All", lang: lang)
+        case .category: return L("Chủ đề", "Categories", lang: lang)
+        case .people: return L("Người", "People", lang: lang)
+        }
+    }
 }
 
 public enum LibrarySort: String, CaseIterable, Identifiable, Sendable {
@@ -61,6 +69,14 @@ public enum LibrarySort: String, CaseIterable, Identifiable, Sendable {
     case largest = "Nặng nhất"
 
     public var id: String { rawValue }
+
+    public func title(lang: AppLanguage) -> String {
+        switch self {
+        case .newest: return L("Mới nhất", "Newest", lang: lang)
+        case .oldest: return L("Cũ nhất", "Oldest", lang: lang)
+        case .largest: return L("Nặng nhất", "Largest", lang: lang)
+        }
+    }
 }
 
 public enum CompressionFilter: String, CaseIterable, Identifiable, Sendable {
@@ -175,9 +191,18 @@ public enum JunkFilter: Hashable, Identifiable, Sendable {
     }
 
     public var title: String {
+        title(lang: .vi)
+    }
+
+    public func title(lang: AppLanguage) -> String {
         switch self {
-        case .all: return "Tất cả"
-        case .category(let cat): return cat.displayName
+        case .all: return L("Tất cả", "All", lang: lang)
+        case .category(let cat):
+            switch cat {
+            case .screenshot: return L("Ảnh chụp màn hình", "Screenshots", lang: lang)
+            case .blurryOrLowQuality: return L("Ảnh mờ / điểm thấp", "Blurry / Low Quality", lang: lang)
+            case .largeVideo: return L("Video nặng", "Large Videos", lang: lang)
+            }
         }
     }
 
@@ -192,6 +217,14 @@ public enum JunkPeopleFilter: String, CaseIterable, Identifiable, Sendable {
     case peopleOnly = "Có khuôn mặt"
 
     public var id: String { rawValue }
+
+    public func title(lang: AppLanguage) -> String {
+        switch self {
+        case .all: return L("Tất cả", "All", lang: lang)
+        case .nonPeopleOnly: return L("Không có người", "No People", lang: lang)
+        case .peopleOnly: return L("Có khuôn mặt", "With Faces", lang: lang)
+        }
+    }
 }
 
 public enum SimilarViewMode: String, CaseIterable, Identifiable, Sendable {
@@ -199,6 +232,13 @@ public enum SimilarViewMode: String, CaseIterable, Identifiable, Sendable {
     case focus = "Từng nhóm"
 
     public var id: String { rawValue }
+
+    public func title(lang: AppLanguage) -> String {
+        switch self {
+        case .allGroups: return L("Toàn bộ nhóm", "All Groups", lang: lang)
+        case .focus: return L("Từng nhóm", "Focus Mode", lang: lang)
+        }
+    }
 }
 
 public enum SimilarGroupFilter: String, CaseIterable, Identifiable, Sendable {
@@ -207,6 +247,14 @@ public enum SimilarGroupFilter: String, CaseIterable, Identifiable, Sendable {
     case withClosedEyes = "Có ảnh nhắm mắt"
 
     public var id: String { rawValue }
+
+    public func title(lang: AppLanguage) -> String {
+        switch self {
+        case .all: return L("Tất cả", "All", lang: lang)
+        case .withFaces: return L("Có khuôn mặt", "With Faces", lang: lang)
+        case .withClosedEyes: return L("Có ảnh nhắm mắt", "Closed Eyes", lang: lang)
+        }
+    }
 }
 
 public enum StoryOrderMode: String, CaseIterable, Identifiable, Sendable {
@@ -216,6 +264,15 @@ public enum StoryOrderMode: String, CaseIterable, Identifiable, Sendable {
     case shuffled = "Xáo trộn"
 
     public var id: String { rawValue }
+
+    public func title(lang: AppLanguage) -> String {
+        switch self {
+        case .oldestFirst: return L("Cũ → Mới", "Oldest → Newest", lang: lang)
+        case .newestFirst: return L("Mới → Cũ", "Newest → Oldest", lang: lang)
+        case .bestFirst: return L("Đẹp nhất", "Best Quality", lang: lang)
+        case .shuffled: return L("Xáo trộn", "Shuffled", lang: lang)
+        }
+    }
 }
 
 public struct ToastMessage: Equatable, Identifiable, Sendable {
@@ -342,6 +399,7 @@ public final class AppViewModel {
     @ObservationIgnored private var videoExportTask: Task<Void, Never>?
     @ObservationIgnored private var libraryObserverTask: Task<Void, Never>?
     @ObservationIgnored private var liveSyncDebounceTask: Task<Void, Never>?
+    @ObservationIgnored private var suppressLiveSyncUntil: Date = .distantPast
     @ObservationIgnored private var toastDismissTask: Task<Void, Never>?
     @ObservationIgnored private var scanGeneration: UInt64 = 0
     @ObservationIgnored private var videoExportGeneration: UInt64 = 0
@@ -507,7 +565,18 @@ public final class AppViewModel {
 
     // MARK: - Compression Tab (Cached)
     public var compressionFilter: CompressionFilter = .all {
-        didSet { if oldValue != compressionFilter { rebuildCompressionCaches() } }
+        didSet {
+            if oldValue != compressionFilter {
+                rebuildCompressionCaches()
+                if !selectedCompressionIDs.isEmpty {
+                    let visibleSet = Set(cachedFilteredCompressionCandidates.map(\.id))
+                    let pruned = selectedCompressionIDs.intersection(visibleSet)
+                    if pruned.count != selectedCompressionIDs.count {
+                        selectedCompressionIDs = pruned
+                    }
+                }
+            }
+        }
     }
     public var compressionPreset: CompressionPreset = .balanced {
         didSet { if oldValue != compressionPreset { rebuildCompressionSavings() } }
@@ -1075,15 +1144,8 @@ public final class AppViewModel {
             result = result.filter { !$0.isFavorite }
         }
 
-        let trimmedQuery = librarySearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedQuery.isEmpty {
-            result = VisionAnalyzerService.searchPhotos(
-                query: trimmedQuery,
-                in: result,
-                personClusters: cachedEffectivePersonClusters
-            )
-        }
-
+        // Sort BEFORE semantic search so `searchPhotos`'s stable (rank, originalIndex) order
+        // keeps top-relevance results first while preserving the chosen sort inside each rank tier.
         switch librarySort {
         case .newest:
             result.sort { ($0.creationDate ?? .distantPast) > ($1.creationDate ?? .distantPast) }
@@ -1093,7 +1155,28 @@ public final class AppViewModel {
             result.sort { exactFileSize(for: $0) > exactFileSize(for: $1) }
         }
 
+        let trimmedQuery = librarySearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedQuery.isEmpty {
+            result = VisionAnalyzerService.searchPhotos(
+                query: trimmedQuery,
+                in: result,
+                personClusters: cachedEffectivePersonClusters
+            )
+        }
+
         cachedFilteredLibraryPhotos = result
+
+        // Safety guard: never keep hidden/filtered-out items selected for deletion
+        if !selectedLibraryIDs.isEmpty {
+            let visibleIDs = Set(result.map(\.id))
+            let pruned = selectedLibraryIDs.intersection(visibleIDs)
+            if pruned.count != selectedLibraryIDs.count {
+                selectedLibraryIDs = pruned
+            }
+            if let last = libraryLastClickedID, !visibleIDs.contains(last) {
+                libraryLastClickedID = nil
+            }
+        }
     }
 
     public func libraryCount(for category: PhotoCategory) -> Int {
@@ -1159,6 +1242,18 @@ public final class AppViewModel {
             cachedFilteredJunkItems = byCategory.filter { isNonPeopleJunk($0) }
         case .peopleOnly:
             cachedFilteredJunkItems = byCategory.filter { !isNonPeopleJunk($0) }
+        }
+
+        // Safety guard: never keep hidden/filtered-out junk items selected for deletion
+        if !selectedJunkIDs.isEmpty {
+            let visibleIDs = Set(cachedFilteredJunkItems.map(\.id))
+            let pruned = selectedJunkIDs.intersection(visibleIDs)
+            if pruned.count != selectedJunkIDs.count {
+                selectedJunkIDs = pruned
+            }
+            if let last = junkLastClickedID, !visibleIDs.contains(last) {
+                junkLastClickedID = nil
+            }
         }
         rebuildSelectedJunkBytes()
     }
@@ -1469,11 +1564,17 @@ public final class AppViewModel {
         }
     }
 
+    private func suppressLiveSync(seconds: TimeInterval = 6.0) {
+        suppressLiveSyncUntil = Date().addingTimeInterval(seconds)
+    }
+
     private func scheduleLiveSyncRefresh() {
+        guard Date() >= suppressLiveSyncUntil else { return }
         liveSyncDebounceTask?.cancel()
         liveSyncDebounceTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(2500))
             guard !Task.isCancelled, let self else { return }
+            guard Date() >= self.suppressLiveSyncUntil else { return }
             guard !self.isScanning,
                   !self.isCompressing,
                   !self.isPerformingAction,
@@ -1487,6 +1588,21 @@ public final class AppViewModel {
             guard !Task.isCancelled else { return }
             self.albums = newAlbums
             self.emptyAlbums = newEmpty
+
+            let hasActiveSelections = !self.selectedLibraryIDs.isEmpty
+                || !self.selectedJunkIDs.isEmpty
+                || !self.selectedCompressionIDs.isEmpty
+            let isReviewingSimilar = self.selectedTab == .similar && !self.similarGroups.isEmpty
+            if hasActiveSelections || isReviewingSimilar {
+                self.showToast(
+                    self.t(
+                        "Apple Photos có thay đổi — bấm Quét ngay khi sẵn sàng đồng bộ.",
+                        "Apple Photos changed — click Scan Now when ready to sync."
+                    )
+                )
+                return
+            }
+
             self.showToast(
                 self.t(
                     "Phát hiện thay đổi trong Apple Photos — đang đồng bộ nhanh...",
@@ -1566,10 +1682,24 @@ public final class AppViewModel {
 
     public func deleteAllEmptyAlbums() async {
         guard !blockIfSampleTourData() else { return }
+        if isFolderScope {
+            showToast(
+                t(
+                    "Xóa album rỗng chỉ áp dụng cho Thư viện Apple Photos.",
+                    "Deleting empty albums only applies to Apple Photos library."
+                ),
+                isError: true
+            )
+            return
+        }
         let ids = emptyAlbums.map(\.id)
         guard !ids.isEmpty, !isPerformingAction else { return }
         isPerformingAction = true
-        defer { isPerformingAction = false }
+        suppressLiveSync()
+        defer {
+            suppressLiveSync()
+            isPerformingAction = false
+        }
 
         do {
             let deletedCount = try await photoLibrary.deleteEmptyAlbums(ids: ids)
@@ -1987,6 +2117,17 @@ public final class AppViewModel {
                 self.applyScanResult(result, fallbackAssets: assets)
             }
             guard await MainActor.run(body: { self.scanGeneration == generation }) else { return }
+            if self.selectedScope == .allPhotos {
+                await self.cacheStore.pruneStaleEntries(
+                    validAssetIDs: Set(assets.map(\.id)),
+                    currentVersion: VisionAnalyzerService.currentCacheVersion
+                )
+            } else {
+                await self.cacheStore.pruneStaleEntries(
+                    validAssetIDs: nil,
+                    currentVersion: VisionAnalyzerService.currentCacheVersion
+                )
+            }
             await self.refreshCacheStats()
             await self.refreshSavedPeopleMatchesIfNeeded()
             if self.selectedTab == .people || !self.activePersonSeeds.isEmpty {
@@ -2690,6 +2831,7 @@ public final class AppViewModel {
             compressionCandidates.append(contentsOf: missingFromCandidates)
             rebuildCompressionCaches()
         }
+        compressionFilter = .all
         selectedCompressionIDs.formUnion(idSet)
         selectedTab = .compression
         Task { await loadCompressionCandidatesIfNeeded() }
@@ -2804,12 +2946,16 @@ public final class AppViewModel {
             guard !urls.isEmpty else { return }
             _ = try folderScanner.trashFiles(at: urls)
         } else {
+            suppressLiveSync()
+            defer { suppressLiveSync() }
             try await photoLibrary.deleteAssets(ids: ids)
         }
     }
 
     private func mergeMetadataBeforeDeleting(sourceIDs: [String], into targetID: String) async throws {
         guard mergeMetadataOnDelete, !isFolderScope, !sourceIDs.isEmpty else { return }
+        suppressLiveSync()
+        defer { suppressLiveSync() }
         try await photoLibrary.mergeMetadata(from: sourceIDs, into: targetID)
     }
 
@@ -2871,7 +3017,11 @@ public final class AppViewModel {
         }
 
         isPerformingAction = true
-        defer { isPerformingAction = false }
+        suppressLiveSync()
+        defer {
+            suppressLiveSync()
+            isPerformingAction = false
+        }
 
         do {
             try await photoLibrary.addAssetsToAlbum(ids: idsToReview, albumTitle: Self.reviewAlbumTitle)
@@ -3439,6 +3589,16 @@ public final class AppViewModel {
 
     public func previewCompression(for assetID: String) async {
         guard !SampleTourData.isSampleID(assetID), !blockIfSampleTourData() else { return }
+        if isFolderScope {
+            showToast(
+                t(
+                    "Nén & xem trước hiện chỉ áp dụng cho Thư viện Apple Photos.",
+                    "Compression preview is only available for Apple Photos library."
+                ),
+                isError: true
+            )
+            return
+        }
         compressionPreviewTask?.cancel()
         compressionPreviewGeneration &+= 1
         let generation = compressionPreviewGeneration
@@ -3505,10 +3665,21 @@ public final class AppViewModel {
 
     public func startCompression() {
         guard !blockIfSampleTourData() else { return }
+        if isFolderScope {
+            showToast(
+                t(
+                    "Nén & thay thế hiện chỉ áp dụng cho Thư viện Apple Photos.",
+                    "Compress & Replace is only available for Apple Photos library."
+                ),
+                isError: true
+            )
+            return
+        }
         let ids = Array(selectedCompressionIDs)
         guard !ids.isEmpty, !isCompressing, !isPerformingAction else { return }
 
         isCompressing = true
+        suppressLiveSync(seconds: 120)
         compressionProgress = CompressionBatchProgress(
             completed: 0,
             total: ids.count,
@@ -3542,6 +3713,7 @@ public final class AppViewModel {
             }
 
             await MainActor.run {
+                self.suppressLiveSync()
                 self.isCompressing = false
                 self.compressionProgress = nil
                 self.lastCompressionResult = result
@@ -3623,6 +3795,7 @@ public final class AppViewModel {
         }
 
         isCompressing = true
+        suppressLiveSync(seconds: 120)
         compressionProgress = CompressionBatchProgress(
             completed: 0,
             total: targetIDs.count,
@@ -3653,6 +3826,7 @@ public final class AppViewModel {
             await cache.deleteEntries(for: result.replacedOriginalIDs)
         }
 
+        suppressLiveSync()
         isCompressing = false
         compressionProgress = nil
         lastCompressionResult = result
@@ -3857,6 +4031,16 @@ public final class AppViewModel {
 
     public func syncStoryPickToPhotosAlbum() async {
         guard !blockIfSampleTourData() else { return }
+        if isFolderScope {
+            showToast(
+                t(
+                    "Lưu vào Album Photos chỉ áp dụng cho Thư viện Apple Photos.",
+                    "Saving to a Photos Album only applies to Apple Photos library."
+                ),
+                isError: true
+            )
+            return
+        }
         let ids = storyPickedPhotos.map(\.id)
         guard !ids.isEmpty, !isSyncingStoryAlbum, !isPerformingAction else { return }
 
@@ -3864,7 +4048,11 @@ public final class AppViewModel {
         persistScanPreferences()
 
         isSyncingStoryAlbum = true
-        defer { isSyncingStoryAlbum = false }
+        suppressLiveSync()
+        defer {
+            suppressLiveSync()
+            isSyncingStoryAlbum = false
+        }
 
         do {
             try await photoLibrary.addAssetsToAlbum(ids: ids, albumTitle: targetAlbum)
@@ -3891,10 +4079,47 @@ public final class AppViewModel {
 
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let exportedURLs = try await photoLibrary.exportNumberedPhotos(photos: photos, to: directory)
+            let exportedURLs: [URL]
+            if isFolderScope {
+                var copied: [URL] = []
+                let fm = FileManager.default
+                for (index, photo) in photos.enumerated() {
+                    if Task.isCancelled { break }
+                    guard let sourceURL = resolveFileURL(for: photo.id),
+                          fm.fileExists(atPath: sourceURL.path) else {
+                        continue
+                    }
+                    let fileName = JourneyVideoExportService.numberedExportFilename(
+                        index: index + 1,
+                        date: photo.creationDate,
+                        ext: sourceURL.pathExtension
+                    )
+                    var destURL = directory.appendingPathComponent(fileName)
+                    if fm.fileExists(atPath: destURL.path) {
+                        let stem = destURL.deletingPathExtension().lastPathComponent
+                        let ext = destURL.pathExtension
+                        var suffix = 1
+                        while fm.fileExists(atPath: destURL.path) {
+                            let alt = ext.isEmpty ? "\(stem)-\(suffix)" : "\(stem)-\(suffix).\(ext)"
+                            destURL = directory.appendingPathComponent(alt)
+                            suffix += 1
+                        }
+                    }
+                    try fm.copyItem(at: sourceURL, to: destURL)
+                    copied.append(destURL)
+                }
+                exportedURLs = copied
+            } else {
+                exportedURLs = try await photoLibrary.exportNumberedPhotos(photos: photos, to: directory)
+            }
             lastExportResult = ExportSummary(exportedCount: exportedURLs.count, directoryURL: directory)
             NSWorkspace.shared.open(directory)
-            showToast("Đã xuất \(exportedURLs.count) ảnh đánh số vào thư mục \(directory.lastPathComponent).")
+            showToast(
+                t(
+                    "Đã xuất \(exportedURLs.count) ảnh đánh số vào thư mục \(directory.lastPathComponent).",
+                    "Exported \(exportedURLs.count) numbered photos to \(directory.lastPathComponent)."
+                )
+            )
         } catch {
             handleError(error, context: t("Không thể xuất thư mục ảnh", "Failed to export numbered photos"))
         }

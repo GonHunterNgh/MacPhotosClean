@@ -24,6 +24,28 @@ public struct CompressionView: View {
             topControlsBar
                 .coachmarkTarget(.compressionControls)
 
+            if viewModel.isFolderScope {
+                Rectangle()
+                    .fill(DesignTokens.hairline)
+                    .frame(height: 1)
+                HStack(spacing: 8) {
+                    Image(systemName: "info.circle")
+                        .foregroundStyle(DesignTokens.warning)
+                    Text(
+                        viewModel.t(
+                            "Chế độ thư mục ngoài: tính năng nén & xem trước hiện chỉ áp dụng cho Thư viện Apple Photos.",
+                            "External folder mode: compression and preview are currently only available for Apple Photos library items."
+                        )
+                    )
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DesignTokens.secondaryText)
+                    Spacer()
+                }
+                .padding(.horizontal, DesignTokens.barHorizontalPadding)
+                .padding(.vertical, 7)
+                .background(DesignTokens.warning.opacity(0.08))
+            }
+
             if viewModel.isCompressing, let progress = viewModel.compressionProgress {
                 Rectangle()
                     .fill(DesignTokens.hairline)
@@ -692,11 +714,11 @@ private struct CompressionCandidateCell: View, Equatable {
                     Spacer()
                     HStack {
                         Spacer()
-                        if !item.isVideo {
+                        if !item.isVideo && !viewModel.isFolderScope {
                             Button {
                                 Task { await viewModel.previewCompression(for: item.id) }
                             } label: {
-                                Text("Xem trước")
+                                Text(viewModel.t("Xem trước", "Preview"))
                                     .font(.caption2.weight(.semibold))
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
@@ -707,7 +729,7 @@ private struct CompressionCandidateCell: View, Equatable {
                                     .foregroundStyle(.white)
                             }
                             .buttonStyle(.plain)
-                            .help("Nén thử ảnh này để so sánh chất lượng gốc và sau nén")
+                            .help(viewModel.t("Nén thử ảnh này để so sánh chất lượng gốc và sau nén", "Preview compression quality before/after"))
                         }
                     }
                     .padding(7)

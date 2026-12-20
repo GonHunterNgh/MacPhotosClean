@@ -330,9 +330,15 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
         var bytesAfter: Int64 = 0
         var replacedOriginalIDs: [String] = []
         var newAssetIDs: [String] = []
-        var pendingReplacements: [PendingReplacement] = []
+        var encodedReplacements: [EncodedReplacement] = []
+        defer {
+            for item in encodedReplacements {
+                try? FileManager.default.removeItem(at: item.tempURL)
+            }
+        }
         var completed = 0
 
+        // Phase 1: Disk-only encoding (ZERO Photos mutations until user confirms the single atomic transaction).
         for assetID in assetIDs {
             if Task.isCancelled {
                 break
@@ -359,15 +365,15 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
                 continue
             }
 
-            let outcome = await compressAndCreateReplacement(
+            let outcome = await prepareEncodedReplacement(
                 asset,
                 preset: preset,
                 minSavingsRatio: minSavingsRatio
             )
 
             switch outcome {
-            case .created(let replacement):
-                pendingReplacements.append(replacement)
+            case .ready(let replacement):
+                encodedReplacements.append(replacement)
             case .skippedMinimalSavings:
                 skippedMinimalSavings += 1
             case .failed:
@@ -383,33 +389,32 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
             completed += 1
         }
 
-        // Step 2 (Batched): Move all successfully replaced heavy originals into Apple Photos
-        // Recently Deleted (30 days) in ONE single PhotoKit change request (1 confirmation dialog).
-        if !pendingReplacements.isEmpty {
+        // Phase 2 (Single Atomic Transaction): Create all compressed assets AND move originals
+        // to Recently Deleted (30 days) inside ONE `performChanges` block.
+        // If cancelled before commit or user declines dialog -> ZERO orphan duplicates, ZERO data loss.
+        if !Task.isCancelled && !encodedReplacements.isEmpty {
             progress(
                 CompressionBatchProgress(
                     completed: completed,
                     total: total,
                     currentAssetID: "",
-                    phase: "Đang chuyển \(pendingReplacements.count) bản gốc vào Đã xóa gần đây..."
+                    phase: "Đang thay thế an toàn \(encodedReplacements.count) tệp trong Apple Photos..."
                 )
             )
 
-            let originalsToDelete = pendingReplacements.map(\.originalAsset)
-            do {
-                try await PHPhotoLibrary.shared().performChanges {
-                    PHAssetChangeRequest.deleteAssets(originalsToDelete as NSArray)
-                }
-                for item in pendingReplacements {
+            if let createdIDs = await Self.commitAtomicReplacements(encodedReplacements) {
+                for (item, newID) in zip(encodedReplacements, createdIDs) {
                     compressedCount += 1
                     bytesBefore += item.originalBytes
                     bytesAfter += item.compressedBytes
                     replacedOriginalIDs.append(item.originalID)
-                    newAssetIDs.append(item.newAssetID)
+                    if !newID.isEmpty {
+                        newAssetIDs.append(newID)
+                    }
                 }
-            } catch {
-                // User declined deletion prompt or PhotoKit failed — originals remain untouched (zero data loss).
-                failedCount += pendingReplacements.count
+            } else {
+                // User declined confirmation or transaction rolled back — originals & library untouched.
+                failedCount += encodedReplacements.count
             }
         }
 
@@ -470,9 +475,15 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
         var bytesAfter: Int64 = 0
         var replacedOriginalIDs: [String] = []
         var newAssetIDs: [String] = []
-        var pendingReplacements: [PendingReplacement] = []
+        var encodedReplacements: [EncodedReplacement] = []
+        defer {
+            for item in encodedReplacements {
+                try? FileManager.default.removeItem(at: item.tempURL)
+            }
+        }
         var completed = 0
 
+        // Phase 1: Disk-only encoding (ZERO Photos mutations until user confirms the single atomic transaction).
         for assetID in assetIDs {
             if Task.isCancelled {
                 break
@@ -499,15 +510,15 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
                 continue
             }
 
-            let outcome = await convertSingleLivePhotoToStatic(
+            let outcome = await prepareEncodedLivePhotoReplacement(
                 asset,
                 preset: preset,
                 minSavingsRatio: minSavingsRatio
             )
 
             switch outcome {
-            case .created(let replacement):
-                pendingReplacements.append(replacement)
+            case .ready(let replacement):
+                encodedReplacements.append(replacement)
             case .skippedMinimalSavings:
                 skippedMinimalSavings += 1
             case .failed:
@@ -523,32 +534,30 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
             completed += 1
         }
 
-        // Step 2 (Batched): Move all converted original Live Photos into Recently Deleted (30 days)
-        // in ONE single PhotoKit change request.
-        if !pendingReplacements.isEmpty {
+        // Phase 2 (Single Atomic Transaction): Create all static HEIC assets AND move original
+        // Live Photos to Recently Deleted (30 days) inside ONE `performChanges` block.
+        if !Task.isCancelled && !encodedReplacements.isEmpty {
             progress(
                 CompressionBatchProgress(
                     completed: completed,
                     total: total,
                     currentAssetID: "",
-                    phase: "Đang chuyển \(pendingReplacements.count) Live Photo gốc vào Đã xóa gần đây..."
+                    phase: "Đang thay thế an toàn \(encodedReplacements.count) Live Photo trong Apple Photos..."
                 )
             )
 
-            let originalsToDelete = pendingReplacements.map(\.originalAsset)
-            do {
-                try await PHPhotoLibrary.shared().performChanges {
-                    PHAssetChangeRequest.deleteAssets(originalsToDelete as NSArray)
-                }
-                for item in pendingReplacements {
+            if let createdIDs = await Self.commitAtomicReplacements(encodedReplacements) {
+                for (item, newID) in zip(encodedReplacements, createdIDs) {
                     compressedCount += 1
                     bytesBefore += item.originalBytes
                     bytesAfter += item.compressedBytes
                     replacedOriginalIDs.append(item.originalID)
-                    newAssetIDs.append(item.newAssetID)
+                    if !newID.isEmpty {
+                        newAssetIDs.append(newID)
+                    }
                 }
-            } catch {
-                failedCount += pendingReplacements.count
+            } else {
+                failedCount += encodedReplacements.count
             }
         }
 
@@ -573,11 +582,11 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
         )
     }
 
-    private func convertSingleLivePhotoToStatic(
+    private func prepareEncodedLivePhotoReplacement(
         _ originalAsset: PHAsset,
         preset: CompressionPreset,
         minSavingsRatio: Double
-    ) async -> SingleAssetOutcome {
+    ) async -> PreparedAssetOutcome {
         if Task.isCancelled { return .cancelled }
 
         let tempURL: URL
@@ -592,11 +601,8 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
             return .cancelled
         }
 
-        defer {
-            try? FileManager.default.removeItem(at: tempURL)
-        }
-
         if Task.isCancelled {
+            try? FileManager.default.removeItem(at: tempURL)
             return .cancelled
         }
 
@@ -607,6 +613,7 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
         )
 
         guard let compressedBytes = Self.fileSize(at: tempURL), compressedBytes > 0 else {
+            try? FileManager.default.removeItem(at: tempURL)
             return .failed
         }
 
@@ -615,49 +622,59 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
             compressedBytes: compressedBytes,
             minSavingsRatio: minSavingsRatio
         ) else {
+            try? FileManager.default.removeItem(at: tempURL)
             return .skippedMinimalSavings
         }
 
-        let containingAlbums = Self.mutableUserAlbums(containing: originalAsset)
-        let originalCreationDate = originalAsset.creationDate
-        let originalLocation = originalAsset.location
-        let originalIsFavorite = originalAsset.isFavorite
-
-        let createdAssetIDLock = OSAllocatedUnfairLock<String?>(initialState: nil)
-        do {
-            try await PHPhotoLibrary.shared().performChanges {
-                let creationRequest = PHAssetCreationRequest.forAsset()
-                let options = PHAssetResourceCreationOptions()
-                options.shouldMoveFile = false
-                creationRequest.addResource(with: .photo, fileURL: tempURL, options: options)
-                creationRequest.creationDate = originalCreationDate
-                creationRequest.location = originalLocation
-                creationRequest.isFavorite = originalIsFavorite
-
-                if let placeholder = creationRequest.placeholderForCreatedAsset {
-                    createdAssetIDLock.withLock { $0 = placeholder.localIdentifier }
-                    for album in containingAlbums {
-                        PHAssetCollectionChangeRequest(for: album)?.addAssets([placeholder] as NSArray)
-                    }
-                }
-            }
-        } catch {
-            return .failed
-        }
-
-        guard let newAssetID = createdAssetIDLock.withLock({ $0 }), !newAssetID.isEmpty else {
-            return .failed
-        }
-
-        return .created(
-            PendingReplacement(
+        return .ready(
+            EncodedReplacement(
                 originalAsset: originalAsset,
                 originalID: originalAsset.localIdentifier,
-                newAssetID: newAssetID,
+                isVideo: false,
+                tempURL: tempURL,
                 originalBytes: totalOriginalBytes,
-                compressedBytes: compressedBytes
+                compressedBytes: compressedBytes,
+                containingAlbums: Self.mutableUserAlbums(containing: originalAsset),
+                creationDate: originalAsset.creationDate,
+                location: originalAsset.location,
+                isFavorite: originalAsset.isFavorite
             )
         )
+    }
+
+    private static func commitAtomicReplacements(_ items: [EncodedReplacement]) async -> [String]? {
+        guard !items.isEmpty else { return [] }
+        let originalsToDelete = items.map(\.originalAsset)
+        let createdIDsLock = OSAllocatedUnfairLock<[String]>(initialState: Array(repeating: "", count: items.count))
+
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                var ids = Array(repeating: "", count: items.count)
+                for (index, item) in items.enumerated() {
+                    let creationRequest = PHAssetCreationRequest.forAsset()
+                    let resourceType: PHAssetResourceType = item.isVideo ? .video : .photo
+                    let options = PHAssetResourceCreationOptions()
+                    options.shouldMoveFile = false
+                    creationRequest.addResource(with: resourceType, fileURL: item.tempURL, options: options)
+                    creationRequest.creationDate = item.creationDate
+                    creationRequest.location = item.location
+                    creationRequest.isFavorite = item.isFavorite
+
+                    if let placeholder = creationRequest.placeholderForCreatedAsset {
+                        ids[index] = placeholder.localIdentifier
+                        for album in item.containingAlbums {
+                            PHAssetCollectionChangeRequest(for: album)?.addAssets([placeholder] as NSArray)
+                        }
+                    }
+                }
+                let finalIDs = ids
+                createdIDsLock.withLock { $0 = finalIDs }
+                PHAssetChangeRequest.deleteAssets(originalsToDelete as NSArray)
+            }
+            return createdIDsLock.withLock { $0 }
+        } catch {
+            return nil
+        }
     }
 
     private static func livePhotoTotalOriginalBytes(
@@ -687,16 +704,21 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
         return stillBytes + pairedVideoBytes
     }
 
-    private struct PendingReplacement {
+    private struct EncodedReplacement {
         let originalAsset: PHAsset
         let originalID: String
-        let newAssetID: String
+        let isVideo: Bool
+        let tempURL: URL
         let originalBytes: Int64
         let compressedBytes: Int64
+        let containingAlbums: [PHAssetCollection]
+        let creationDate: Date?
+        let location: CLLocation?
+        let isFavorite: Bool
     }
 
-    private enum SingleAssetOutcome {
-        case created(PendingReplacement)
+    private enum PreparedAssetOutcome {
+        case ready(EncodedReplacement)
         case skippedMinimalSavings
         case failed
         case cancelled
@@ -764,11 +786,11 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
         }
     }
 
-    private func compressAndCreateReplacement(
+    private func prepareEncodedReplacement(
         _ originalAsset: PHAsset,
         preset: CompressionPreset,
         minSavingsRatio: Double
-    ) async -> SingleAssetOutcome {
+    ) async -> PreparedAssetOutcome {
         if Task.isCancelled { return .cancelled }
 
         let isVideo: Bool
@@ -786,15 +808,13 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
             return .cancelled
         }
 
-        defer {
-            try? FileManager.default.removeItem(at: tempURL)
-        }
-
         if Task.isCancelled {
+            try? FileManager.default.removeItem(at: tempURL)
             return .cancelled
         }
 
         guard let compressedBytes = Self.fileSize(at: tempURL), compressedBytes > 0 else {
+            try? FileManager.default.removeItem(at: tempURL)
             return .failed
         }
 
@@ -803,52 +823,22 @@ public final class MediaCompressionService: MediaCompressing, Sendable {
             compressedBytes: compressedBytes,
             minSavingsRatio: minSavingsRatio
         ) else {
+            try? FileManager.default.removeItem(at: tempURL)
             return .skippedMinimalSavings
         }
 
-        // Atomic 2-step PhotoKit replacement (ZERO data loss risk):
-        // Step 0: Find all mutable user albums containing the original asset BEFORE replacing.
-        let containingAlbums = Self.mutableUserAlbums(containing: originalAsset)
-        let originalCreationDate = originalAsset.creationDate
-        let originalLocation = originalAsset.location
-        let originalIsFavorite = originalAsset.isFavorite
-
-        // Step 1: Create compressed asset preserving metadata & user album memberships.
-        let createdAssetIDLock = OSAllocatedUnfairLock<String?>(initialState: nil)
-        do {
-            try await PHPhotoLibrary.shared().performChanges {
-                let creationRequest = PHAssetCreationRequest.forAsset()
-                let resourceType: PHAssetResourceType = isVideo ? .video : .photo
-                let options = PHAssetResourceCreationOptions()
-                options.shouldMoveFile = false
-                creationRequest.addResource(with: resourceType, fileURL: tempURL, options: options)
-                creationRequest.creationDate = originalCreationDate
-                creationRequest.location = originalLocation
-                creationRequest.isFavorite = originalIsFavorite
-
-                if let placeholder = creationRequest.placeholderForCreatedAsset {
-                    createdAssetIDLock.withLock { $0 = placeholder.localIdentifier }
-                    for album in containingAlbums {
-                        PHAssetCollectionChangeRequest(for: album)?.addAssets([placeholder] as NSArray)
-                    }
-                }
-            }
-        } catch {
-            // Creation failed -> DO NOT touch the original asset!
-            return .failed
-        }
-
-        guard let newAssetID = createdAssetIDLock.withLock({ $0 }), !newAssetID.isEmpty else {
-            return .failed
-        }
-
-        return .created(
-            PendingReplacement(
+        return .ready(
+            EncodedReplacement(
                 originalAsset: originalAsset,
                 originalID: originalAsset.localIdentifier,
-                newAssetID: newAssetID,
+                isVideo: isVideo,
+                tempURL: tempURL,
                 originalBytes: originalBytes,
-                compressedBytes: compressedBytes
+                compressedBytes: compressedBytes,
+                containingAlbums: Self.mutableUserAlbums(containing: originalAsset),
+                creationDate: originalAsset.creationDate,
+                location: originalAsset.location,
+                isFavorite: originalAsset.isFavorite
             )
         )
     }
